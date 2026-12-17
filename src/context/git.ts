@@ -1,12 +1,6 @@
 import { execSync, spawnSync } from "child_process";
 import * as path from "path";
 
-export interface GitChanges {
-  staged: string[];
-  unstaged: string[];
-  untracked: string[];
-}
-
 /**
  * Check if a directory is a git repository
  */
@@ -20,60 +14,6 @@ export function isGitRepo(projectPath: string): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * Get all modified files from git
- */
-export function getGitChanges(projectPath: string): GitChanges {
-  const changes: GitChanges = {
-    staged: [],
-    unstaged: [],
-    untracked: [],
-  };
-
-  if (!isGitRepo(projectPath)) {
-    return changes;
-  }
-
-  try {
-    // Staged changes
-    const staged = execSync("git diff --cached --name-only", {
-      cwd: projectPath,
-      encoding: "utf-8",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    changes.staged = staged
-      .split("\n")
-      .filter(Boolean)
-      .map((f) => path.join(projectPath, f));
-
-    // Unstaged changes
-    const unstaged = execSync("git diff --name-only", {
-      cwd: projectPath,
-      encoding: "utf-8",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    changes.unstaged = unstaged
-      .split("\n")
-      .filter(Boolean)
-      .map((f) => path.join(projectPath, f));
-
-    // Untracked files
-    const untracked = execSync("git ls-files --others --exclude-standard", {
-      cwd: projectPath,
-      encoding: "utf-8",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    changes.untracked = untracked
-      .split("\n")
-      .filter(Boolean)
-      .map((f) => path.join(projectPath, f));
-  } catch {
-    // Git commands failed, return empty
-  }
-
-  return changes;
 }
 
 /**
@@ -102,19 +42,6 @@ export function getFileDiff(
   } catch {
     return null;
   }
-}
-
-/**
- * Get all modified files (staged + unstaged + untracked) as a single list.
- */
-export function getAllModifiedFiles(projectPath: string): string[] {
-  const changes = getGitChanges(projectPath);
-  const allFiles = new Set<string>([
-    ...changes.staged,
-    ...changes.unstaged,
-    ...changes.untracked,
-  ]);
-  return Array.from(allFiles);
 }
 
 /**

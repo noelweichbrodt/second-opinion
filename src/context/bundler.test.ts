@@ -1530,3 +1530,45 @@ describe("bundleContext - session files", () => {
     expect((await bundle(true)).files.some((f) => f.path.endsWith("notes.md"))).toBe(true);
   });
 });
+
+describe("bundleContext - branch changes", () => {
+  let tmpDir: string;
+
+  beforeAll(() => {
+    tmpDir = createTempDir("bundler-branch-changes");
+    const git = (...args: string[]) =>
+      spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: tmpDir });
+    git("init", "-q", "-b", "main");
+    createProjectStructure(tmpDir, {
+      "src/edited.ts": "export const a = 1;\n",
+      "src/gone.ts": "export const g = 1;\n",
+      "src/untouched.ts": "export const u = 1;\n",
+    });
+    git("add", "-A");
+    git("commit", "-qm", "init");
+    git("checkout", "-qb", "feature");
+    fs.appendFileSync(path.join(tmpDir, "src/edited.ts"), "export const b = 2;\n");
+    fs.writeFileSync(path.join(tmpDir, "src/added.ts"), "export const c = 3;\n");
+    fs.rmSync(path.join(tmpDir, "src/gone.ts"));
+    git("add", "-A");
+    git("commit", "-qm", "change");
+  });
+
+  afterAll(() => {
+    cleanupTempDir(tmpDir);
+  });
+
+  it("includes files committed on the branch, leaving out deleted and untouched ones", async () => {
+    const bundle = await bundleContext({
+      projectPath: tmpDir,
+      includeConversation: false,
+      includeDependencies: false,
+      includeDependents: false,
+      includeTests: false,
+      includeTypes: false,
+    });
+    const changed = bundle.files.filter((f) => f.category === "git").map((f) => path.relative(tmpDir, f.path));
+
+    expect(changed.sort()).toEqual(["src/added.ts", "src/edited.ts"]);
+  });
+});

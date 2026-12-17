@@ -117,7 +117,7 @@ Your session supplies the context:
 - **Dependents** — files that import modified code
 - **Tests** — related test files
 - **Types** — TypeScript/JSDoc type definitions
-- **Branch diff** — everything since the branch left its base, uncommitted edits and new untracked files included; on the base branch, the uncommitted edits and untracked files alone
+- **Branch diff** — everything since the branch left its base, uncommitted edits and new untracked files included; on the base branch, the uncommitted edits and untracked files alone. Every file it touches is sent whole as well, except deleted ones
 - **Rule files** — the project's `CLAUDE.md`, `AGENTS.md`, and `REVIEW.md`, which reviewers cite when a change breaks a rule
 - **Pull request** — PR metadata, comments, reviews, and changed files when `gh` is available
 

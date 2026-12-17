@@ -7,7 +7,7 @@ import {
   distillConversationContext,
   SessionContext,
 } from "./session.js";
-import { getAllModifiedFiles, getBranchDiff } from "./git.js";
+import { getBranchDiff } from "./git.js";
 import { detectPR, formatPRMetadata } from "./pr.js";
 import {
   getDependencies,
@@ -713,10 +713,12 @@ export async function bundleContext(
 
   // ─── Fixed overhead: branch diff ───
   const prBaseBranch = prDetection.ok ? prDetection.pr.baseBranch : undefined;
-  // Blocked files stay out of the diff as they stay out of the bundle, and a
-  // section that names no file is dropped rather than trusted.
-  const gitDiff = splitDiffByFile(getBranchDiff(projectPath, prBaseBranch, excludeDir) ?? "")
-    .filter((section) => section.file !== "unknown" && !isSensitivePath(path.join(projectPath, section.file)))
+  // A section that names no file is dropped rather than trusted.
+  const diffSections = splitDiffByFile(getBranchDiff(projectPath, prBaseBranch, excludeDir) ?? "")
+    .filter((section) => section.file !== "unknown");
+  // Blocked files stay out of the diff as they stay out of the bundle.
+  const gitDiff = diffSections
+    .filter((section) => !isSensitivePath(path.join(projectPath, section.file)))
     .map((section) => section.content)
     .join("\n");
   const rawDiff = gitDiff && redact(gitDiff);
@@ -874,8 +876,9 @@ export async function bundleContext(
     }
   }
 
-  // 4. Git changes not in session
-  const gitChangedFiles = getAllModifiedFiles(projectPath);
+  // 4. Files in the diff the session did not touch: committed on the branch
+  // or not. A deleted file has nothing to read.
+  const gitChangedFiles = diffSections.map((s) => path.join(projectPath, s.file)).filter((f) => fs.existsSync(f));
   for (const filePath of gitChangedFiles) {
     if (seenPaths.has(filePath)) continue;
     if (omitIfSensitive(filePath, "git", bundle.omittedFiles)) continue;
@@ -883,7 +886,7 @@ export async function bundleContext(
     const candidate = toCandidateFile(result);
     if (candidate) {
       // No per-file annotation: the "Additional Git Changes" heading already
-      // says these are uncommitted.
+      // says where these came from.
       candidateMap.get("git")!.push(candidate);
       seenPaths.add(filePath);
       modifiedFiles.push(filePath);
