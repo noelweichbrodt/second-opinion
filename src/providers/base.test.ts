@@ -198,6 +198,8 @@ describe("composeWriterPrompt", () => {
 
     expect(prompt).toContain("staff engineer from outside the project");
     expect(prompt).toContain("from the `## Change` notes");
+    expect(prompt).toContain("knows none of the project's own terms");
+    expect(prompt).toContain("read your draft once as its reader would");
     expect(prompt.indexOf("`## Overview`")).toBeLessThan(prompt.indexOf("`## Review`"));
     expect(prompt).toContain("<verified-findings>\n## Change\nFix totals.\n</verified-findings>");
     expect(prompt).not.toContain("<drafts>");
@@ -209,6 +211,7 @@ describe("composeWriterPrompt", () => {
 
     expect(prompt).toContain("<drafts>\nDraft A\n</drafts>");
     expect(prompt).toContain("<verified-notes>");
+    expect(prompt).toContain("read your draft once as its reader would");
     expect(prompt).not.toContain("## Overview");
   });
 });

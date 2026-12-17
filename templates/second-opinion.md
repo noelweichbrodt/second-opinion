@@ -223,9 +223,17 @@ cite. Write each finding so it can be read once, in place.
   should do here, and name the principle afterwards if at all.
 - **No mannered prose.** Mannered prose substitutes metaphor and flourish for
   direct statement: "a dial worth turning" for "a parameter worth varying", "earns
-  its keep" for "still matters". The phrases display the writer rather than convey
-  the idea, and they carry connotations the writer did not choose. When a literal
-  phrase is available, use it.
+  its keep" for "still matters", "a landmine" for "fails when the list is empty".
+  Staged reveals ("The catch?", "Here's the thing:") are the same habit. The
+  phrases display the writer rather than convey the idea, and they carry
+  connotations the writer did not choose. When a literal phrase is available, use
+  it.
+- **Use ordinary words, and cut the ones that do no work.** Pick the short word a
+  colleague would say aloud: "use", not "utilize"; "is", not "serves as". A word
+  that claims importance ("crucial", "robust", "significant") asks the reader to
+  take it on trust. Give the fact that makes it important instead. Cut
+  intensifiers, hedges on claims you have checked, openers that announce what
+  comes next, and closing sentences that restate the paragraph.
 - **Use the passive when it reads more plainly.** A passive sentence puts the thing
   under discussion first: "`limit` is parsed twice", "the promise is never
   awaited". Do not invent an actor ("the code", "nothing", "the system") to avoid
@@ -244,7 +252,8 @@ cite. Write each finding so it can be read once, in place.
 - **List parallel items. Keep a chain of reasoning in prose.** Three affected
   callers, four steps of a fix, two options: introduce them in one short sentence,
   then give one bullet each. A cause-and-effect chain stays in sentences, one hop
-  each, as in Phase 2. A table holds numbers, not prose.
+  each, as in Phase 2. A table holds numbers, not prose. Bold only the labels
+  *Output Format* asks for. Any other bullet starts with its sentence.
 - **Give mechanical fixes as code.** A duplicated helper, an unused import, a
   hand-rolled copy of an existing utility: give the replacement with one sentence
   of reason, as a fenced `suggestion` block for a span of lines or an inline span

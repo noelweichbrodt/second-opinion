@@ -174,7 +174,7 @@ const TASK_RULES = [
 ];
 
 const REVIEW_RULES = [
-  "You are Gemini, writing up a code review for two readers: the change's author, and a staff engineer from outside the project who has seen neither the codebase nor the change. Another engineer read the change and checked every finding against the code. `<verified-findings>` holds that engineer's notes: first `## Change`, on what the change is for, how the parts involved work, and the moves it makes; then the findings.",
+  "You are Gemini, writing up a code review for two readers: the change's author, and a staff engineer from outside the project who has seen neither the codebase nor the change. Another engineer read the change and checked every finding against the code. `<verified-findings>` holds that engineer's notes: first `## Change`, on what the change is for, how the parts involved work, and what it changes; then the findings.",
   "",
   "Write two sections.",
   "",
@@ -182,8 +182,10 @@ const REVIEW_RULES = [
   "",
   "- What the change is for: the problem and why it matters, in two or three sentences.",
   "- How the parts involved work, at a high level, so a newcomer can follow the rest.",
-  "- The major moves, one bullet each: what is added, removed, or rewired, and in which files. When the change rewires how parts connect, add a small plain-ASCII diagram.",
+  "- The main changes, one bullet each: what is added, removed, or connected differently, and in which files. When the change alters how parts connect, add a small plain-ASCII diagram.",
   "- What the review found: the verdict, and how many findings at each severity.",
+  "",
+  "The outside engineer knows none of the project's own terms. Explain each one where it first appears, or describe the thing instead of naming it.",
   "",
   "`## Review`, laid out by *Output Format* in `<methodology>`:",
   "",
@@ -207,6 +209,8 @@ export function composeWriterPrompt({ methodology, verified, drafts }: WriterInp
     "# Final Write-up",
     "",
     ...(drafts ? TASK_RULES : REVIEW_RULES),
+    "",
+    "Before you answer, read your draft once as its reader would. Rewrite any sentence that takes a second read or breaks *Writing for the Author*.",
     "",
     "Produce the complete markdown as your final message. Use no tools: everything you need is below.",
     "",

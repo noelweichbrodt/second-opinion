@@ -62,9 +62,9 @@ Reviews take minutes, longer than an MCP tool call should block, so the tool onl
 
 1. The `second_opinion` tool writes one work folder, `second-opinions/<name>/`, holding the reviewer prompts, Gemini's redacted files (`gemini.files.json`), `job.json`, and the review template. Beside it go the review file, `<name>.md`, and the `<name>.egress.json` audit manifest. It returns two commands.
 2. `reviewCommand` runs the reviewers in parallel. Each result is saved in the work folder as soon as it arrives, and the review file is rebuilt from the template with every output verbatim. A reviewer that fails leaves a note with its last error line in place of its review. Rerunning the command runs only the reviewers that failed.
-3. Claude reads both reviews and checks each finding against the code. It merges duplicates, notes which reviewer found what, and writes `verified.md`. The file opens with notes on the change: what it is for, how the parts involved work, and the major moves it makes.
+3. Claude reads both reviews and checks each finding against the code. It merges duplicates, notes which reviewer found what, and writes `verified.md`. The file opens with notes on the change: what it is for, how the parts involved work, and the main changes it makes.
 4. `writeCommand` has Gemini write two sections from `verified.md` alone:
-   - **Overview**, for a staff engineer who knows neither the project nor the change: what the change is for, how the parts involved work, the major moves it makes (with a small ASCII diagram when it rewires how parts connect), and what the review found.
+   - **Overview**, for a staff engineer who knows neither the project nor the change: what the change is for, how the parts involved work, the main changes (with a small ASCII diagram when it alters how parts connect), and what the review found.
    - **Review**: the verified findings, with every severity, `file:line`, quoted line, and fix kept as given, and refuted findings left out. The runner reports any anchor in `verified.md` that the write-up lacks.
 
 The finished file reads top to bottom: overview, review, the verified findings, then each reviewer's raw output.
