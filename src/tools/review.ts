@@ -11,26 +11,21 @@ import {
 } from "../context/index.js";
 import { isWithinProject } from "../context/imports.js";
 import {
-  CODEX_REVIEW_PLACEHOLDER,
-  CodexHandoff,
-  ConsensusResult,
   ProviderName,
-  ReviewRequest,
-  composeCodexPrompt,
-  createCodexRescueCommand,
-  createProvider,
-  getConsensusReview,
+  Reviewer,
+  composeHandoffPrompt,
+  reviewerName,
+  reviewersFor,
 } from "../providers/index.js";
 import {
   writeReview,
-  writePromptFile,
+  writeWorkFiles,
   writeEgressManifest,
   deriveSessionName,
   ReviewMetadata,
   EgressSummary,
 } from "../output/writer.js";
-import { formatConsensusOutput } from "../output/consensus-formatter.js";
-import { getRateLimiter } from "../security/rate-limiter.js";
+import { type Job, slot } from "../run.js";
 import {
   detectDominantLanguage,
   getLanguageHints,
@@ -71,7 +66,7 @@ export const SecondOpinionInputSchema = z.object({
       (provider): ProviderName => provider === "openai" ? "codex" : provider
     )
     .describe(
-      "codex = /codex:rescue handoff; consensus = Gemini + Codex handoff; 'openai' is a deprecated alias for 'codex'"
+      "codex = Codex CLI; gemini = agy; consensus = both; 'openai' is a deprecated alias for 'codex'"
     ),
   projectPath: z.string().describe("Absolute project path"),
 
@@ -116,11 +111,7 @@ export const SecondOpinionInputSchema = z.object({
   maxInputTokens: z
     .number()
     .optional()
-    .describe("Max context tokens (default MAX_CONTEXT_TOKENS, 200000)"),
-  maxOutputTokens: z
-    .number()
-    .optional()
-    .describe("Max Gemini response tokens (default 32768); ignored for codex"),
+    .describe("Max context tokens (default MAX_CONTEXT_TOKENS, 450000)"),
 
   // PR options
   prNumber: z
@@ -128,20 +119,8 @@ export const SecondOpinionInputSchema = z.object({
     .optional()
     .describe("PR number (default: auto-detect from branch)"),
 
-  // LLM options
-  temperature: z
-    .number()
-    .min(0)
-    .max(1)
-    .optional()
-    .describe("Gemini-only temperature 0-1 (default 0.3); ignored for codex"),
-
   // Output options
   sessionName: z.string().optional().describe("Output filename stem"),
-  customPrompt: z
-    .string()
-    .optional()
-    .describe("Deprecated — use task instead"),
   focusAreas: z
     .array(z.string())
     .optional()
@@ -149,7 +128,7 @@ export const SecondOpinionInputSchema = z.object({
   dryRun: z
     .boolean()
     .default(false)
-    .describe("Preview the egress bundle without calling any provider"),
+    .describe("Preview the egress bundle without running any reviewer"),
 });
 
 export type SecondOpinionInput = z.infer<typeof SecondOpinionInputSchema>;
@@ -159,7 +138,7 @@ export type { EgressSummary } from "../output/writer.js";
 
 export interface SecondOpinionDryRunOutput {
   dryRun: true;
-  provider: string;
+  provider: ProviderName;
   summary: EgressSummary;
   totalTokens: number;
   /** Warnings about important files being omitted due to budget */
@@ -170,16 +149,17 @@ export interface SecondOpinionDryRunOutput {
   prDetectionFailure?: { reason: string; message: string };
 }
 
+/** A prepared review: files written, reviewer and writer commands to run. */
 export interface SecondOpinionOutput {
   dryRun?: false;
-  handoff?: false;
-  review: string;
+  provider: ProviderName;
+  models: string;
   reviewFile: string;
+  /** Where Claude writes the findings it verified, before the write step. */
+  verifiedFile: string;
   egressManifestFile: string;
-  provider: string;
-  model: string;
-  tokensUsed?: number;
-  timestamp: string;
+  reviewCommand: string;
+  writeCommand: string;
   filesReviewed: number;
   contextTokens: number;
   summary: EgressSummary;
@@ -189,25 +169,41 @@ export interface SecondOpinionOutput {
   prDetectionFailure?: { reason: string; message: string };
 }
 
-export interface SecondOpinionHandoffOutput extends CodexHandoff {
-  dryRun?: false;
-  handoff: true;
-  provider: "codex" | "consensus";
-  filesReviewed: number;
-  contextTokens: number;
-  summary: EgressSummary;
-  /** Budget reductions (omitted files, distilled conversation) the caller should know about. */
-  budgetWarnings: BudgetWarning[];
-  /** Gemini's in-process result when this is a consensus handoff. */
-  gemini?: ConsensusResult["gemini"];
-  /** Present when PR detection failed (e.g. gh not installed) */
-  prDetectionFailure?: { reason: string; message: string };
+export type SecondOpinionResult = SecondOpinionOutput | SecondOpinionDryRunOutput;
+
+/** `codex exec` rejects a single message longer than this. */
+const CODEX_MAX_CHARS = 1024 * 1024;
+
+/**
+ * agy keeps only the start of a long message, so Gemini reads its context as
+ * files the runner seeds into its temp folder: redacted copies at their
+ * project paths, plus the conversation, PR, and diff under `.second-opinion/`.
+ * A file outside the project goes under `.second-opinion/external/` at its
+ * absolute path, so no two files share a key and no path leaves the folder.
+ */
+function geminiContext(bundle: ContextBundle, root: string) {
+  const material = [
+    ["conversation.md", bundle.conversationContext, "the conversation"],
+    ["pull-request.md", bundle.prContext, "the pull request"],
+    ["branch.diff", bundle.branchDiff, "the `<branch-diff>`"],
+  ].filter(([, text]) => text).map(([name, text, label]) => [`.second-opinion/${name}`, text!, label!]);
+  const at = (p: string) => {
+    const rel = path.relative(root, p);
+    return path.join(root, rel.split(path.sep)[0] === ".." ? path.join(".second-opinion", "external", p) : rel);
+  };
+  const files = bundle.files.map((f) => ({ ...f, path: at(f.path) }));
+  const omittedFiles = bundle.omittedFiles.map((f) => ({ ...f, path: at(f.path) }));
+  return {
+    seed: Object.fromEntries([...material, ...files.map((f) => [path.relative(root, f.path), f.content])]),
+    list: [
+      ...(material.length ? ["Read these first:", ...material.map(([p, , label]) => `- ${p}: ${label}`), ""] : []),
+      formatBundleAsMarkdown({ ...bundle, files, omittedFiles, conversationContext: "", prContext: undefined }, root),
+    ].join("\n"),
+  };
 }
 
-export type SecondOpinionResult =
-  | SecondOpinionOutput
-  | SecondOpinionHandoffOutput
-  | SecondOpinionDryRunOutput;
+/** Rule files Claude's and Codex's own reviewers check changes against. */
+const RULE_FILES = ["CLAUDE.md", "AGENTS.md", "REVIEW.md"];
 
 /**
  * Build egress summary from bundle, categorizing files as project vs external
@@ -215,7 +211,7 @@ export type SecondOpinionResult =
 function buildEgressSummary(
   bundle: ContextBundle,
   projectPath: string,
-  provider: string
+  provider: ProviderName
 ): EgressSummary {
   const projectFilePaths = bundle.files
     .filter((f) => isWithinProject(f.path, projectPath))
@@ -249,330 +245,164 @@ function buildEgressSummary(
   };
 }
 
-function checkGeminiRateLimit(): string | null {
-  const rateLimitStatus = getRateLimiter().checkAndRecord();
-  if (!rateLimitStatus.allowed) {
-    const retryAfterSec = Math.ceil(
-      (rateLimitStatus.retryAfterMs || 0) / 1000
-    );
-    return `Rate limited. Too many requests. Try again in ${retryAfterSec} seconds.`;
-  }
-  return null;
-}
-
-function enforceGeminiRateLimit(): void {
-  const error = checkGeminiRateLimit();
-  if (error) {
-    throw new Error(error);
-  }
-}
-
-/**
- * POSIX single-quoting for Bash-executed helper commands: project paths may
- * contain spaces or `$`, and unlike rescueCommand (which a slash-command
- * forwarder consumes) these commands are run through a shell.
- */
+/** POSIX single quotes: the commands run through Bash, and paths may hold spaces or `$`. */
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-/**
- * Absolute path to a compiled helper CLI next to this module. Commands embed
- * the dist/*.js path because the MCP server runs from dist. Placeholder
- * tokens (e.g. JOB_ID) must stay metacharacter-free and unquoted.
- */
-function helperCommand(script: string, quotedArgs: string[]): string {
-  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-  const helperPath = path
-    .join(moduleDir, "..", "output", script)
-    .replace(/\.ts$/, ".js");
-  return ["node", shellQuote(helperPath), ...quotedArgs].join(" ");
+/** The runner command for one step; Claude runs it as a background Bash task. */
+function runnerCommand(step: "review" | "write", jobFile: string): string {
+  const runner = fileURLToPath(new URL("../run.js", import.meta.url));
+  return ["node", shellQuote(runner), step, shellQuote(jobFile)].join(" ");
 }
 
-function writeCodexHandoff(
-  projectPath: string,
-  reviewsDir: string,
-  metadata: ReviewMetadata,
-  summary: EgressSummary,
-  prompt: string,
-  codexModel: string
-): CodexHandoff {
-  const promptFile = writePromptFile(
-    projectPath,
-    reviewsDir,
-    metadata,
-    prompt
-  );
-  const rescueCommand = createCodexRescueCommand(
-    promptFile,
-    codexModel,
-    Boolean(metadata.task)
-  );
-  const placeholderBody = [
-    "## Codex Review",
+/**
+ * The review file: slots the runner and the write step fill, in reading
+ * order. A review's write-up brings its own Overview and Review headings.
+ */
+function skeleton(reviewers: Reviewer[], hasTask: boolean): string {
+  return [
+    ...(hasTask ? ["## Result", ""] : []),
+    slot("review"),
     "",
-    "Run the handoff command below, then replace the placeholder with Codex's verbatim final response.",
+    "## Verified Findings",
     "",
-    "```text",
-    rescueCommand,
-    "```",
+    slot("verified"),
     "",
-    CODEX_REVIEW_PLACEHOLDER,
+    ...reviewers.flatMap((r) => [`## ${reviewerName[r]} Review`, "", slot(r), ""]),
   ].join("\n");
-  const reviewFile = writeReview(
-    projectPath,
-    reviewsDir,
-    metadata,
-    placeholderBody
-  );
-  const egressManifestFile = writeEgressManifest(
-    projectPath,
-    reviewsDir,
-    metadata,
-    summary
-  );
-
-  return {
-    promptFile,
-    reviewFile,
-    egressManifestFile,
-    rescueCommand,
-    verifyCommand: helperCommand("verify-review.js", [shellQuote(reviewFile)]),
-    // --expect binds the splice to THIS handoff: a later handoff reusing the
-    // sessionName regenerates the same reviewFile path, and without the
-    // binding an older job's output would silently land in the new document.
-    spliceCommand: helperCommand("splice-codex-result.js", [
-      "JOB_ID",
-      "--expect",
-      shellQuote(metadata.timestamp),
-      shellQuote(reviewFile),
-    ]),
-    model: codexModel,
-  };
 }
 
 export async function executeReview(
   input: SecondOpinionInput
 ): Promise<SecondOpinionResult> {
-  // Validate project path before proceeding
   validateProjectPath(input.projectPath);
-
   const config = loadConfig();
+  const ruleFiles = RULE_FILES.filter((f) =>
+    fs.existsSync(path.join(input.projectPath, f))
+  );
 
-  // 1. Bundle the context
   const bundle = await bundleContext({
     projectPath: input.projectPath,
     sessionId: input.sessionId,
-    includeFiles: input.includeFiles,
+    includeFiles: [...ruleFiles, ...(input.includeFiles ?? [])],
     allowExternalFiles: input.allowExternalFiles,
     includeConversation: input.includeConversation,
     includeDependencies: input.includeDependencies,
     includeDependents: input.includeDependents,
     includeTests: input.includeTests,
     includeTypes: input.includeTypes,
-    // Input wins, then MAX_CONTEXT_TOKENS config (default 200000). The zod
-    // input default used to shadow the config value entirely.
     maxTokens: input.maxInputTokens ?? config.maxContextTokens,
     prNumber: input.prNumber,
+    excludeDir: path.join(input.projectPath, config.reviewsDir),
   });
+  const summary = buildEgressSummary(bundle, input.projectPath, input.provider);
 
-  // Consensus needs Gemini for its in-process half. Without a Gemini key it
-  // degrades to the always-available Codex handoff.
-  const effectiveProvider: ProviderName =
-    input.provider === "consensus" && !config.geminiApiKey
-      ? "codex"
-      : input.provider;
-
-  // Build egress summary (used for both dry run and actual execution)
-  const summary = buildEgressSummary(bundle, input.projectPath, effectiveProvider);
-
-  // 2. If dry run, return preview without calling external API
   if (input.dryRun) {
-    const hasWarnings = bundle.budgetWarnings.length > 0;
+    const warnings = bundle.budgetWarnings.length;
     return {
       dryRun: true,
-      provider: effectiveProvider,
+      provider: input.provider,
       summary,
       totalTokens: bundle.totalTokens,
       budgetWarnings: bundle.budgetWarnings,
-      message: hasWarnings
-        ? `⚠️ ${bundle.budgetWarnings.length} budget warning(s) - some important files will be omitted`
+      message: warnings
+        ? `⚠️ ${warnings} budget warning(s) - some important files will be omitted`
         : "Ready to send",
       prDetectionFailure: bundle.prDetectionFailure,
     };
   }
 
-  // 3. Format as markdown
-  const contextMarkdown = formatBundleAsMarkdown(bundle, input.projectPath);
-
-  // 4. Load review instructions. Replacement tasks (input.task) get a
-  // self-contained task prompt: the review methodology and language pitfall
-  // hints are review apparatus and are not sent with non-review deliverables.
-  const instructions = input.task
-    ? ""
-    : loadReviewInstructions(input.projectPath);
-
-  // 5. Determine Gemini generation options (input > config > default).
-  // Codex receives neither temperature nor output-token CLI flags.
-  const temperature = input.temperature ?? config.temperature;
-
-  // 5a. Detect dominant language and get hints (review mode only)
+  // Replacement tasks get a self-contained prompt: the methodology and
+  // language pitfall hints are review apparatus.
   const dominantLang = input.task
     ? null
     : detectDominantLanguage(bundle.files.map((f) => f.path));
-  const languageHints =
-    dominantLang ? getLanguageHints(dominantLang) : undefined;
-
-  // 6. Determine maxOutputTokens (input > config > default)
-  const maxOutputTokens = input.maxOutputTokens ?? config.maxOutputTokens;
-
-  const reviewRequest: ReviewRequest = {
-    instructions,
-    context: contextMarkdown,
+  const request = {
+    instructions: input.task ? "" : loadReviewInstructions(input.projectPath),
     task: input.task,
     focusAreas: input.focusAreas,
-    customPrompt: input.customPrompt,
-    temperature,
-    languageHints: languageHints || undefined,
-    maxOutputTokens,
+    languageHints: (dominantLang && getLanguageHints(dominantLang)) || undefined,
     branchDiff: bundle.branchDiff,
   };
-
-  // 7. Derive session name if not provided
-  const sessionName =
-    input.sessionName ||
-    deriveSessionName(bundle.conversationContext, "code-review");
-
-  // 8. Prepare shared metadata
-  const timestamp = new Date().toISOString();
-
-  if (effectiveProvider === "codex") {
-    const metadata: ReviewMetadata = {
-      sessionName,
-      provider: "codex",
-      model: config.codexModel,
-      timestamp,
-      filesReviewed: bundle.files.map((f) => f.path),
-      task: input.task,
-    };
-    const handoff = writeCodexHandoff(
-      input.projectPath,
-      config.reviewsDir,
-      metadata,
-      summary,
-      composeCodexPrompt(reviewRequest),
-      config.codexModel
-    );
-
-    return {
-      dryRun: false,
-      handoff: true,
-      provider: "codex",
-      ...handoff,
-      filesReviewed: bundle.files.length,
-      contextTokens: bundle.totalTokens,
-      summary,
-      budgetWarnings: bundle.budgetWarnings,
-      prDetectionFailure: bundle.prDetectionFailure,
-    };
-  }
-
-  if (effectiveProvider === "consensus") {
-    const metadata: ReviewMetadata = {
-      sessionName,
-      provider: "consensus",
-      model: `Gemini ${config.geminiModel} + Codex ${config.codexModel}`,
-      timestamp,
-      filesReviewed: bundle.files.map((f) => f.path),
-      task: input.task,
-    };
-    // The Codex handoff consumes no Gemini quota, so it is written before the
-    // rate-limit check; a quota trip degrades to gemini.error like any other
-    // Gemini failure instead of destroying the handoff.
-    const handoff = writeCodexHandoff(
-      input.projectPath,
-      config.reviewsDir,
-      metadata,
-      summary,
-      composeCodexPrompt(reviewRequest),
-      config.codexModel
-    );
-    const rateLimitError = checkGeminiRateLimit();
-    const consensus = rateLimitError
-      ? {
-          gemini: {
-            review: "",
-            model: config.geminiModel,
-            error: rateLimitError,
-          },
-          codex: handoff,
-        }
-      : await getConsensusReview(reviewRequest, config, handoff);
-    // Two-phase write: writeCodexHandoff already wrote a Codex-only placeholder
-    // body, which stays behind as a valid degraded file if the Gemini call
-    // dies mid-flight; this overwrite upgrades it to the full consensus layout.
-    writeReview(
-      input.projectPath,
-      config.reviewsDir,
-      metadata,
-      formatConsensusOutput(consensus, {
-        task: input.task,
-        sessionName,
-      })
-    );
-
-    return {
-      dryRun: false,
-      handoff: true,
-      provider: "consensus",
-      ...handoff,
-      filesReviewed: bundle.files.length,
-      contextTokens: bundle.totalTokens,
-      summary,
-      budgetWarnings: bundle.budgetWarnings,
-      gemini: consensus.gemini,
-      prDetectionFailure: bundle.prDetectionFailure,
-    };
-  }
-
-  const provider = createProvider("gemini", config);
-  enforceGeminiRateLimit();
-  const response = await provider.review(reviewRequest);
-
+  const reviewers = reviewersFor(input.provider);
+  const gemini = config.agyModel ?? "(agy default)";
+  const models = `${reviewers
+    .map((r) => `${reviewerName[r]} ${r === "codex" ? config.codexModel : gemini}`)
+    .join(" + ")}; Gemini ${gemini} writes it up`;
   const metadata: ReviewMetadata = {
-    sessionName,
-    provider: "gemini",
-    model: response.model,
-    timestamp,
+    sessionName:
+      input.sessionName ||
+      deriveSessionName(bundle.conversationContext, "code-review"),
+    provider: input.provider,
+    model: models,
+    timestamp: new Date().toISOString(),
     filesReviewed: bundle.files.map((f) => f.path),
-    tokensUsed: response.tokensUsed,
     task: input.task,
   };
 
+  // Some file paths are resolved and some are not; listing real paths against
+  // the real root keeps a symlinked project's list project-relative.
+  const real = (p: string) => (fs.existsSync(p) ? fs.realpathSync(p) : p);
+  const root = real(input.projectPath);
+  const listed = {
+    ...bundle,
+    files: bundle.files.map((f) => ({ ...f, path: real(f.path) })),
+    omittedFiles: bundle.omittedFiles.map((f) => ({ ...f, path: real(f.path) })),
+  };
+  const geminiInput = geminiContext(listed, root);
+  const prompts: Record<string, string> = Object.fromEntries(
+    reviewers.map((r) => [
+      `${r}.prompt.md`,
+      composeHandoffPrompt(
+        r === "codex"
+          ? { ...request, context: formatBundleAsMarkdown(listed, root) }
+          : { ...request, context: geminiInput.list, branchDiff: undefined },
+        r
+      ),
+    ])
+  );
+  if (reviewers.includes("gemini")) prompts["gemini.files.json"] = JSON.stringify(geminiInput.seed);
+  if ((prompts["codex.prompt.md"]?.length ?? 0) > CODEX_MAX_CHARS) {
+    throw new Error(
+      `The Codex prompt is over ${CODEX_MAX_CHARS} characters, the most codex exec accepts. Lower maxInputTokens, or leave out the conversation.`
+    );
+  }
+  const workDir = writeWorkFiles(input.projectPath, config.reviewsDir, metadata, prompts);
   const reviewFile = writeReview(
     input.projectPath,
     config.reviewsDir,
     metadata,
-    response.review
+    skeleton(reviewers, Boolean(input.task))
   );
-
-  // 9. Write egress manifest for audit trail
+  fs.copyFileSync(reviewFile, path.join(workDir, "review.template.md"));
   const egressManifestFile = writeEgressManifest(
     input.projectPath,
     config.reviewsDir,
     metadata,
     summary
   );
+  const job: Job = {
+    projectPath: input.projectPath,
+    reviewFile,
+    workDir,
+    timestamp: metadata.timestamp,
+    reviewers,
+    task: Boolean(input.task),
+    codexModel: config.codexModel,
+    agyModel: config.agyModel,
+  };
+  const jobFile = path.join(workDir, "job.json");
+  fs.writeFileSync(jobFile, JSON.stringify(job, null, 2));
 
   return {
-    dryRun: false,
-    review: response.review,
+    provider: input.provider,
+    models,
     reviewFile,
+    verifiedFile: path.join(workDir, "verified.md"),
     egressManifestFile,
-    provider: effectiveProvider,
-    model: response.model,
-    tokensUsed: response.tokensUsed,
-    timestamp,
+    reviewCommand: runnerCommand("review", jobFile),
+    writeCommand: runnerCommand("write", jobFile),
     filesReviewed: bundle.files.length,
     contextTokens: bundle.totalTokens,
     summary,
@@ -580,6 +410,3 @@ export async function executeReview(
     prDetectionFailure: bundle.prDetectionFailure,
   };
 }
-
-// Re-export for testing
-export { resetRateLimiter } from "../security/rate-limiter.js";

@@ -6,9 +6,9 @@ user-invocable: true
 
 # Second Opinion Skill
 
-Gemini runs through its API. Codex is a handoff: the MCP tool exports a complete prompt and this skill runs `/codex:rescue` (openai-codex plugin, ChatGPT-plan auth). The MCP server never calls the OpenAI API.
+Codex reviews through the local `codex` CLI (ChatGPT plan) and Gemini through the local `agy` CLI. Both get the same methodology. You check every finding against the code, and Gemini writes the final review from the findings you confirmed.
 
-`/second-opinion [gemini|codex|consensus] [focus or task]`. Provider defaults to `consensus` (Gemini in-process plus the Codex handoff; Codex-only without `GEMINI_API_KEY`). `openai` is a deprecated alias for `codex`.
+`/second-opinion [gemini|codex|consensus] [focus or task]`. Provider defaults to `consensus` (both reviewers). `openai` is a deprecated alias for `codex`.
 
 ## 1. Parse and Classify
 
@@ -21,33 +21,38 @@ Gemini runs through its API. Codex is a handoff: the MCP tool exports a complete
    - When uncertain, augment.
 5. Derive a descriptive `sessionName`; in augment mode include the focus.
 
-Temperature is Gemini-only (consensus applies it to Gemini, never to Codex). There is no Codex reasoning-effort option.
+There is no reasoning-effort option: each CLI keeps its configured effort.
 
-## 2. Call the Tool
+## 2. Prepare
 
-Call `mcp__second-opinion__second_opinion` with `provider`, absolute `projectPath`, `sessionName`, plus `focusAreas` or `task` and requested options.
+Call `mcp__second-opinion__second_opinion` with `provider`, absolute `projectPath`, `sessionName`, plus `focusAreas` or `task` and requested options. It returns `reviewFile`, `verifiedFile`, `egressManifestFile`, `reviewCommand`, and `writeCommand`.
 
-## 3. Complete Every Codex Handoff
+## 3. Review
 
-Codex/consensus results return `handoff: true` with `promptFile`, a placeholder `reviewFile`, `egressManifestFile`, and rescue/verify/splice commands.
+Run `reviewCommand` as a background Bash task and tell the user it is running, with the models and `contextTokens`. Reviews take several minutes. Wait for the completion notice; do not poll.
 
-1. Run `rescueCommand`, preserving its model, prompt path, read-only instruction, and task text. **Never add `--effort`** — omitting it inherits `model_reasoning_effort = "ultra"` from `~/.codex/config.toml`; explicit values top out at `xhigh`.
-2. Small bundle: insert `--wait` before the task text. Large bundle: insert `--background` and track with `/codex:status`.
-3. Put Codex's complete final message into `reviewFile` verbatim — never summarize, edit, reformat, or omit any part:
-   - Background job: run `spliceCommand` with `JOB_ID` replaced by the job id — it splices the stored output byte-for-byte. On FAIL, fall back to `/codex:result` and paste verbatim — unless it reports a handoff mismatch: use the newest handoff's spliceCommand.
-   - Foreground: paste the final message verbatim over the placeholder.
-4. Consensus: read the Gemini review (and Codex review, if spliced) from `reviewFile` once; write `## Synthesis` only after both reviews are present.
-5. Run `verifyCommand` to confirm completion (OK/FAIL, no full-file re-read). On FAIL, repair or report — never report an incomplete handoff as done.
-6. If the Codex job fails, leave the placeholder intact and report the failure. Never fabricate output or synthesize a partial consensus.
+The runner saves each reviewer's output and splices it verbatim into `reviewFile`. Never edit `reviewFile`; the runner rebuilds it whole after every step. If the runner reports a failure, report it with its note. If it notes that Gemini skipped some files, tell the user, and treat Gemini's silence on a file as unread, not clean. **Never rerun a step on your own**: agy bills per token. Offer the command instead; a rerun of `reviewCommand` runs only the reviewers that failed.
 
-## 4. Synthesis (consensus)
+## 4. Verify
 
-Write `## Synthesis` by following the instructions embedded under its placeholder, replacing both the placeholder and the instruction block. Use your full session context, not just the two reviews.
+Read the reviews in `reviewFile`. Check every finding against the code yourself:
 
-## 5. Report
+- **CONFIRMED**: you read the cited line and can name the input or state that triggers the problem. Quote the line.
+- **PLAUSIBLE**: the code fits, but the trigger depends on something you cannot see. Say what would confirm it.
+- **REFUTED**: quote the line that shows it cannot happen.
 
-Report the review-file path, egress-manifest path, provider and model, file/token counts, and a brief findings summary — only after `verifyCommand` passes (and, for consensus, the synthesis is written).
+Merge duplicates and note which reviewer found each finding. Set its severity by the methodology. Check that every fix names the right `file:line`. Add findings from any `/code-review` run in this session, credited to Claude.
+
+Write `verifiedFile` with the Write tool. Open it with `## Change`, notes for a staff engineer who knows neither the project nor the change: what the change is for and why; how the parts involved work; and the major moves, one bullet each with the files, saying when the change rewires how parts connect. Gemini writes the Overview from these notes alone, so state facts you have checked in the code. Then give each kept finding its severity, title, verdict, who found it, the backticked `file:line`, quoted code, the failure scenario, and the fix with its anchor. End with `## Refuted`: one line per refuted finding, with the disproving quote. For a task, write notes instead: what each draft gets right or wrong, and the corrections.
+
+## 5. Write
+
+Run `writeCommand` as a background Bash task. Gemini writes the final review into `reviewFile`: an Overview that introduces the change to a staff engineer new to the project, then the review of your verified findings. If the runner lists anchors missing from the write-up, check whether a finding was dropped and tell the user. If the write step fails, `reviewFile` still holds both reviews and `verifiedFile` holds your findings; report that and offer the command.
+
+## 6. Report
+
+Report the review-file path, egress-manifest path, models, file and token counts, the verdict line, and the findings by severity.
 
 ## Inline Options
 
-`temp`/`temperature` (Gemini, 0–1) · `maxInputTokens` · `maxOutputTokens` (Gemini) · `includeFiles` (comma-separated) · `allowExternalFiles` · `includeDeps`/`includeDependencies` · `includeTests` · `includeTypes` · `dryRun` · `focusAreas` (comma-separated).
+`maxInputTokens` · `includeFiles` (comma-separated) · `allowExternalFiles` · `includeDeps`/`includeDependencies` · `includeTests` · `includeTypes` · `dryRun` · `focusAreas` (comma-separated).

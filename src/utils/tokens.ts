@@ -36,13 +36,13 @@ export type BudgetCategory = keyof typeof BUDGET_ALLOCATION;
  * These are subtracted from the total pool before file budget allocation.
  */
 export const FIXED_OVERHEAD_CAPS = {
+  /** The diff's share of the budget; it scales with maxInputTokens. */
   branchDiffFraction: 0.15,
-  branchDiffAbsoluteMax: 20000,
   /**
    * Conversation history above this fraction of maxTokens is distilled
    * (newest turns verbatim, older turns condensed to excerpts, oldest
    * outlined) so long sessions cannot crowd files out of the budget pool.
-   * 0.1 of the default 200k budget = 20k tokens; raising maxInputTokens
+   * 0.1 of the default 450k budget = 45k tokens; raising maxInputTokens
    * raises the conversation budget proportionally.
    */
   conversationFraction: 0.1,

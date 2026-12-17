@@ -34,7 +34,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "build": "tsc && node scripts/install-config.js",
+    "build": "rm -rf dist && tsc && node scripts/install-config.js",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
     "test": "vitest run",
@@ -46,7 +46,6 @@
     "gen:template-hashes": "node scripts/gen-template-hashes.js"
   },
   "dependencies": {
-    "@google/generative-ai": "^0.21.0",
     "@modelcontextprotocol/sdk": "^1.0.0",
     "glob": "^11.0.0",
     "zod": "^3.24.1",

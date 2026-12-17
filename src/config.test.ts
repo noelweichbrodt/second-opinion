@@ -52,17 +52,9 @@ describe("loadConfig", () => {
     process.env = { ...originalEnv };
     fakeHome = createTempDir("config-home");
     osMock.homedirOverride = fakeHome;
-    // Clear relevant env vars
-    delete process.env.GEMINI_API_KEY;
-    delete process.env.DEFAULT_PROVIDER;
-    delete process.env.GEMINI_MODEL;
-    delete process.env.CODEX_MODEL;
-    delete process.env.MAX_CONTEXT_TOKENS;
-    delete process.env.MAX_OUTPUT_TOKENS;
-    delete process.env.REVIEWS_DIR;
-    delete process.env.TEMPERATURE;
-    delete process.env.RATE_LIMIT_WINDOW_MS;
-    delete process.env.RATE_LIMIT_MAX_REQUESTS;
+    for (const key of ["AGY_MODEL", "GEMINI_MODEL", "GEMINI_API_KEY", "CODEX_MODEL", "MAX_CONTEXT_TOKENS", "REVIEWS_DIR"]) {
+      delete process.env[key];
+    }
   });
 
   afterEach(() => {
@@ -72,40 +64,32 @@ describe("loadConfig", () => {
   });
 
   it("uses env vars when set", () => {
-    process.env.GEMINI_API_KEY = "test-gemini-key";
-    process.env.GEMINI_MODEL = "gemini-pro";
-    process.env.CODEX_MODEL = "gpt-5.6-sol-custom";
+    process.env.AGY_MODEL = "gemini-4-neon-high";
+    process.env.CODEX_MODEL = "gpt-6.3-astra-custom";
     process.env.MAX_CONTEXT_TOKENS = "50000";
-    process.env.MAX_OUTPUT_TOKENS = "16000";
     process.env.REVIEWS_DIR = "custom-reviews";
-    process.env.TEMPERATURE = "0.7";
-    process.env.RATE_LIMIT_WINDOW_MS = "30000";
-    process.env.RATE_LIMIT_MAX_REQUESTS = "5";
 
-    const config = loadConfig();
-
-    expect(config.geminiApiKey).toBe("test-gemini-key");
-    expect(config.geminiModel).toBe("gemini-pro");
-    expect(config.codexModel).toBe("gpt-5.6-sol-custom");
-    expect(config.maxContextTokens).toBe(50000);
-    expect(config.maxOutputTokens).toBe(16000);
-    expect(config.reviewsDir).toBe("custom-reviews");
-    expect(config.temperature).toBe(0.7);
-    expect(config.rateLimitWindowMs).toBe(30000);
-    expect(config.rateLimitMaxRequests).toBe(5);
+    expect(loadConfig()).toEqual({
+      agyModel: "gemini-4-neon-high",
+      codexModel: "gpt-6.3-astra-custom",
+      maxContextTokens: 50000,
+      reviewsDir: "custom-reviews",
+    });
   });
 
   it("applies schema defaults when no config provided", () => {
-    const config = loadConfig();
+    expect(loadConfig()).toEqual({
+      codexModel: "gpt-6.3-astra",
+      maxContextTokens: 450000,
+      reviewsDir: "second-opinions",
+    });
+  });
 
-    expect(config.geminiModel).toBe("gemini-flash-latest");
-    expect(config.codexModel).toBe("gpt-5.6-sol");
-    expect(config.maxContextTokens).toBe(200000);
-    expect(config.maxOutputTokens).toBe(32768);
-    expect(config.reviewsDir).toBe("second-opinions");
-    expect(config.temperature).toBe(0.3);
-    expect(config.rateLimitWindowMs).toBe(60000);
-    expect(config.rateLimitMaxRequests).toBe(10);
+  it("ignores Gemini API settings, whose model aliases agy rejects", () => {
+    process.env.GEMINI_API_KEY = "legacy-key";
+    process.env.GEMINI_MODEL = "gemini-pro-latest";
+
+    expect(loadConfig().agyModel).toBeUndefined();
   });
 
   it("ignores the removed DEFAULT_PROVIDER variable", () => {
@@ -133,33 +117,21 @@ describe("loadConfig", () => {
 
     expect(config).not.toHaveProperty("openaiApiKey");
     expect(config).not.toHaveProperty("openaiModel");
-    expect(config.codexModel).toBe("gpt-5.6-sol");
+    expect(config.codexModel).toBe("gpt-6.3-astra");
   });
 });
 
 describe("ConfigSchema", () => {
-  it("exposes the Codex handoff model without OpenAI API settings", () => {
+  it("drops removed settings instead of carrying them", () => {
     const config = ConfigSchema.parse({
       openaiApiKey: "legacy-key",
-      openaiModel: "legacy-model",
+      geminiApiKey: "legacy-key",
+      geminiModel: "gemini-flash-latest",
+      temperature: 0.3,
+      defaultProvider: "openai",
     });
 
-    expect(config.codexModel).toBe("gpt-5.6-sol");
-    expect(config).not.toHaveProperty("openaiApiKey");
-    expect(config).not.toHaveProperty("openaiModel");
-  });
-
-  it("has no default-provider setting", () => {
-    const config = ConfigSchema.parse({ defaultProvider: "openai" });
-
-    expect(config).not.toHaveProperty("defaultProvider");
-  });
-
-  it("validates Gemini-only temperature bounds", () => {
-    expect(ConfigSchema.parse({ temperature: 0 }).temperature).toBe(0);
-    expect(ConfigSchema.parse({ temperature: 1 }).temperature).toBe(1);
-    expect(() => ConfigSchema.parse({ temperature: -0.1 })).toThrow();
-    expect(() => ConfigSchema.parse({ temperature: 1.1 })).toThrow();
+    expect(Object.keys(config).sort()).toEqual(["codexModel", "maxContextTokens", "reviewsDir"]);
   });
 });
 

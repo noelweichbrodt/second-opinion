@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
+import { spawnSync } from "child_process";
 import { bundleContext, formatBundleAsMarkdown, allocateBudget, CategoryCandidates, CandidateFile, FileEntry, expandHome } from "./bundler.js";
 import { BUDGET_ALLOCATION, CATEGORY_PRIORITY_ORDER } from "../utils/tokens.js";
 import { createTempDir, cleanupTempDir, createProjectStructure } from "../test-utils.js";
@@ -242,8 +243,9 @@ describe("formatBundleAsMarkdown", () => {
     expect(markdown).toContain("## Conversation");
     expect(markdown).toContain("Modified Files (from Claude session)");
     expect(markdown).toContain("Dependencies (files imported by modified code)");
-    expect(markdown).toContain("### src/index.ts");
-    expect(markdown).toContain("### src/utils.ts");
+    expect(markdown).toContain("- src/index.ts\n");
+    expect(markdown).toContain("- src/utils.ts\n");
+    expect(markdown).not.toContain("const x = 1;");
   });
 
   it("includes omitted files section when files were omitted", () => {
@@ -1356,6 +1358,117 @@ describe("allocateBudget - unit tests", () => {
     expect(result.included.some((f) => f.path === "/p/sess.ts")).toBe(true);
     const totalIncluded = result.included.reduce((sum, f) => sum + f.tokenEstimate, 0);
     expect(totalIncluded).toBeLessThanOrEqual(70);
+  });
+});
+
+describe("bundleContext - diff redaction", () => {
+  let tmpDir: string;
+
+  beforeAll(() => {
+    tmpDir = createTempDir("bundler-diff-redaction");
+    const git = (...args: string[]) =>
+      spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: tmpDir });
+    git("init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(tmpDir, "config.ts"), "export const region = 'us-east-1';\n");
+    git("add", "-A");
+    git("commit", "-qm", "init");
+    fs.writeFileSync(path.join(tmpDir, "prod.tfvars"), "region = \"us-east-1\"\n");
+    git("add", "-A");
+    git("commit", "-qm", "init");
+    fs.appendFileSync(path.join(tmpDir, "config.ts"), "export const key = 'AKIAIOSFODNN7EXAMPLE';\n");
+    fs.appendFileSync(path.join(tmpDir, "prod.tfvars"), "db_password = \"hunter2-SUPERSECRET\"\n");
+  });
+
+  afterAll(() => {
+    cleanupTempDir(tmpDir);
+  });
+
+  it("redacts secrets in the branch diff and counts them", async () => {
+    const bundle = await bundleContext({
+      projectPath: tmpDir,
+      includeConversation: false,
+      includeDependencies: false,
+      includeDependents: false,
+      includeTests: false,
+      includeTypes: false,
+    });
+
+    expect(bundle.branchDiff).toContain("export const key");
+    expect(bundle.branchDiff).not.toContain("AKIAIOSFODNN7EXAMPLE");
+    expect(bundle.redactionStats.totalCount).toBeGreaterThan(0);
+  });
+
+  it("leaves blocked files out of the diff", async () => {
+    const bundle = await bundleContext({
+      projectPath: tmpDir,
+      includeConversation: false,
+      includeDependencies: false,
+      includeDependents: false,
+      includeTests: false,
+      includeTypes: false,
+    });
+
+    expect(bundle.branchDiff).toContain("config.ts");
+    expect(bundle.branchDiff).not.toContain("prod.tfvars");
+    expect(bundle.branchDiff).not.toContain("hunter2");
+  });
+
+  it("keeps blocked files out under any diff prefix setting, renames included", async () => {
+    const git = (...args: string[]) =>
+      spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: tmpDir });
+    fs.writeFileSync(path.join(tmpDir, "app.yml"), "level: 1\n");
+    git("add", "app.yml");
+    git("commit", "-qm", "app");
+    git("mv", "app.yml", "secrets.yml");
+    fs.appendFileSync(path.join(tmpDir, "secrets.yml"), "phrase: zebra-RENAMED\n");
+    git("config", "diff.mnemonicPrefix", "true");
+    git("config", "diff.noprefix", "true");
+    try {
+      const bundle = await bundleContext({
+        projectPath: tmpDir,
+        includeConversation: false,
+        includeDependencies: false,
+        includeDependents: false,
+        includeTests: false,
+        includeTypes: false,
+      });
+
+      expect(bundle.branchDiff).toContain("diff --git a/config.ts b/config.ts");
+      expect(bundle.branchDiff).not.toContain("hunter2");
+      expect(bundle.branchDiff).not.toContain("zebra-RENAMED");
+    } finally {
+      git("config", "--unset", "diff.mnemonicPrefix");
+      git("config", "--unset", "diff.noprefix");
+      git("mv", "secrets.yml", "app.yml");
+      git("checkout", "--", "app.yml");
+    }
+  });
+
+  it("skips earlier reviews unless they are named explicitly", async () => {
+    const reviews = path.join(tmpDir, "second-opinions");
+    fs.mkdirSync(reviews, { recursive: true });
+    fs.writeFileSync(path.join(reviews, "old.md"), "OLD REVIEW\n");
+    fs.writeFileSync(path.join(reviews, "named.md"), "NAMED REVIEW\n");
+    try {
+      const bundle = await bundleContext({
+        projectPath: tmpDir,
+        includeFiles: ["second-opinions/named.md"],
+        excludeDir: reviews,
+        includeConversation: false,
+        includeDependencies: false,
+        includeDependents: false,
+        includeTests: false,
+        includeTypes: false,
+      });
+      const contents = bundle.files.map((f) => f.content).join("\n");
+
+      expect(contents).toContain("NAMED REVIEW");
+      expect(contents).not.toContain("OLD REVIEW");
+      expect(bundle.branchDiff).not.toContain("REVIEW");
+      expect(bundle.branchDiff).toContain("config.ts");
+    } finally {
+      fs.rmSync(reviews, { recursive: true });
+    }
   });
 });
 

@@ -266,6 +266,11 @@ export interface BundleOptions {
   prNumber?: number;
   /** Home directory used for `~` expansion in includeFiles. Defaults to os.homedir(); injectable so tests never touch the real home. */
   homeDirectory?: string;
+  /**
+   * Second Opinion's own output folder. Earlier prompts and reviews there are
+   * never context, however they were found; files named in includeFiles are.
+   */
+  excludeDir?: string;
 }
 
 export interface FileEntry {
@@ -611,7 +616,9 @@ export async function bundleContext(
     maxTokens = 100000,
     prNumber,
     homeDirectory,
+    excludeDir,
   } = options;
+  const excluded = (filePath: string) => Boolean(excludeDir && isWithinProject(filePath, excludeDir));
 
   const bundle: ContextBundle = {
     conversationContext: "",
@@ -636,6 +643,13 @@ export async function bundleContext(
   };
 
   const allRedactedTypes = new Set<string>();
+  /** Redacts text that is not a file (conversation, diff) and counts its hits. */
+  const redact = (text: string) => {
+    const result = redactSecrets(text);
+    bundle.redactionStats.totalCount += result.redactionCount;
+    result.redactedTypes.forEach((type) => allRedactedTypes.add(type));
+    return result.content;
+  };
 
   // ─── Fixed overhead: conversation context ───
   let sessionContext: SessionContext | null = null;
@@ -653,7 +667,7 @@ export async function bundleContext(
       sessionContext,
       conversationBudget
     );
-    bundle.conversationContext = distilled.text;
+    bundle.conversationContext = redact(distilled.text);
     conversationTokens = distilled.finalTokens;
 
     const reducedMessages =
@@ -686,7 +700,7 @@ export async function bundleContext(
     const prContext = prDetection.pr;
     const prMetadata = formatPRMetadata(prContext);
     prMetadataTokens = estimateTokens(prMetadata);
-    bundle.prContext = prMetadata;
+    bundle.prContext = redact(prMetadata);
     bundle.prMetadata = {
       number: prContext.number,
       url: prContext.url,
@@ -699,14 +713,19 @@ export async function bundleContext(
 
   // ─── Fixed overhead: branch diff ───
   const prBaseBranch = prDetection.ok ? prDetection.pr.baseBranch : undefined;
-  const rawDiff = getBranchDiff(projectPath, prBaseBranch);
+  // Blocked files stay out of the diff as they stay out of the bundle, and a
+  // section that names no file is dropped rather than trusted.
+  const gitDiff = splitDiffByFile(getBranchDiff(projectPath, prBaseBranch, excludeDir) ?? "")
+    .filter((section) => section.file !== "unknown" && !isSensitivePath(path.join(projectPath, section.file)))
+    .map((section) => section.content)
+    .join("\n");
+  const rawDiff = gitDiff && redact(gitDiff);
   let branchDiffTokens = 0;
   if (rawDiff) {
     const diffTokens = estimateTokens(rawDiff);
     const remainingForDiffCap = maxTokens - conversationTokens - prMetadataTokens;
-    const diffCap = Math.min(
-      Math.floor(remainingForDiffCap * FIXED_OVERHEAD_CAPS.branchDiffFraction),
-      FIXED_OVERHEAD_CAPS.branchDiffAbsoluteMax
+    const diffCap = Math.floor(
+      remainingForDiffCap * FIXED_OVERHEAD_CAPS.branchDiffFraction
     );
 
     if (diffTokens <= diffCap) {
@@ -983,7 +1002,7 @@ export async function bundleContext(
 
   const categoryCandidates: CategoryCandidates[] = [];
   for (const cat of CATEGORY_PRIORITY_ORDER) {
-    const files = candidateMap.get(cat) ?? [];
+    const files = (candidateMap.get(cat) ?? []).filter((f) => cat === "explicit" || !excluded(f.path));
     if (files.length > 0) {
       categoryCandidates.push({
         category: cat,
@@ -1005,7 +1024,8 @@ export async function bundleContext(
   bundle.categories = allocation.categoryTokens;
   bundle.totalTokens += allocation.included.reduce((sum, f) => sum + f.tokenEstimate, 0);
 
-  // Finalize redaction stats — only from included files (not omitted candidates)
+  // Finalize redaction stats: included files only (not omitted candidates),
+  // on top of the conversation and diff counted above.
   const candidateByPath = new Map<string, CandidateFile>();
   for (const [, files] of candidateMap) {
     for (const f of files) candidateByPath.set(f.path, f);
@@ -1073,13 +1093,8 @@ function formatTruncationWarning(
 `;
 }
 
-/**
- * Format the bundle as markdown for the reviewer
- */
-export function formatBundleAsMarkdown(
-  bundle: ContextBundle,
-  projectPath: string
-): string {
+/** The bundle as a reading list: reviewers open the files themselves. */
+export function formatBundleAsMarkdown(bundle: ContextBundle, projectPath: string): string {
   const lines: string[] = [];
 
   // Add truncation warning at the TOP if significant files were omitted
@@ -1144,17 +1159,9 @@ export function formatBundleAsMarkdown(
     lines.push(`## ${categoryLabels[category as FileEntry["category"]]}\n`);
 
     for (const file of files) {
-      const relativePath = path.relative(projectPath, file.path);
-      const ext = path.extname(file.path).slice(1) || "txt";
-
-      lines.push(`### ${relativePath}\n`);
-      if (file.annotation) {
-        lines.push(`*${file.annotation}*\n`);
-      }
-      lines.push("```" + ext);
-      lines.push(file.content);
-      lines.push("```\n");
+      lines.push(`- ${path.relative(projectPath, file.path)}${file.annotation ? ` (${file.annotation})` : ""}`);
     }
+    lines.push("");
   }
 
   // Report omitted files. (The former "Context Summary" file/token breakdown
@@ -1166,57 +1173,16 @@ export function formatBundleAsMarkdown(
     lines.push(
       "The following files were not included due to token budget constraints or security restrictions:\n"
     );
-
-    const byReason = {
-      budget_exceeded: bundle.omittedFiles.filter(
-        (f) => f.reason === "budget_exceeded"
-      ),
-      outside_project: bundle.omittedFiles.filter(
-        (f) => f.reason === "outside_project"
-      ),
-      sensitive_path: bundle.omittedFiles.filter(
-        (f) => f.reason === "sensitive_path"
-      ),
-      outside_project_requires_allowExternalFiles: bundle.omittedFiles.filter(
-        (f) => f.reason === "outside_project_requires_allowExternalFiles"
-      ),
-    };
-
-    if (byReason.sensitive_path.length > 0) {
-      lines.push("**Blocked (sensitive path):**");
-      for (const file of byReason.sensitive_path) {
-        lines.push(`- ${file.path}`);
-      }
-      lines.push("");
-    }
-
-    if (byReason.outside_project_requires_allowExternalFiles.length > 0) {
-      lines.push(
-        "**Blocked (outside project - set allowExternalFiles: true to include):**"
-      );
-      for (const file of byReason.outside_project_requires_allowExternalFiles) {
-        lines.push(`- ${file.path}`);
-      }
-      lines.push("");
-    }
-
-    if (byReason.budget_exceeded.length > 0) {
-      lines.push("**Budget exceeded:**");
-      for (const file of byReason.budget_exceeded) {
-        const relativePath = path.relative(projectPath, file.path);
-        lines.push(
-          `- ${relativePath} (${file.category}, ~${file.tokenEstimate.toLocaleString()} tokens)`
-        );
-      }
-      lines.push("");
-    }
-
-    if (byReason.outside_project.length > 0) {
-      lines.push("**Outside project bounds:**");
-      for (const file of byReason.outside_project) {
-        lines.push(`- ${file.path} (${file.category})`);
-      }
-      lines.push("");
+    const sections: Array<[OmittedFile["reason"], string, (f: OmittedFile) => string]> = [
+      ["sensitive_path", "Blocked (sensitive path)", () => ""],
+      ["outside_project_requires_allowExternalFiles", "Blocked (outside project - set allowExternalFiles: true to include)", () => ""],
+      ["budget_exceeded", "Budget exceeded", (f) => ` (${f.category}, ~${f.tokenEstimate.toLocaleString()} tokens)`],
+      ["outside_project", "Outside project bounds", (f) => ` (${f.category})`],
+    ];
+    for (const [reason, label, detail] of sections) {
+      const files = bundle.omittedFiles.filter((f) => f.reason === reason);
+      if (files.length === 0) continue;
+      lines.push(`**${label}:**`, ...files.map((f) => `- ${path.relative(projectPath, f.path)}${detail(f)}`), "");
     }
   }
 

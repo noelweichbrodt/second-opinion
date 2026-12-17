@@ -5,19 +5,20 @@ import * as os from "os";
 import { fileURLToPath } from "url";
 
 export const ConfigSchema = z.object({
-  geminiApiKey: z.string().optional(),
-  geminiModel: z.string().default("gemini-flash-latest"),
-  codexModel: z.string().default("gpt-5.6-sol"),
-  maxContextTokens: z.number().default(200000),
-  /** Maximum output tokens for LLM response generation */
-  maxOutputTokens: z.number().default(32768),
+  /** Codex model for `codex exec`. */
+  codexModel: z.string().default("gpt-6.3-astra"),
+  /**
+   * agy model slug; effort is part of the slug (gemini-4-neon-xhigh). Unset
+   * runs agy's configured model. Not GEMINI_MODEL: that held Gemini API
+   * aliases, which agy rejects.
+   */
+  agyModel: z.string().optional(),
+  /**
+   * Bundle budget in chars/4 tokens. Gemini counts code ~15% denser, so the
+   * default lands near 70% of a 1M window.
+   */
+  maxContextTokens: z.number().default(450000),
   reviewsDir: z.string().default("second-opinions"),
-  /** Default temperature for Gemini generation (0-1); Codex ignores it. */
-  temperature: z.number().min(0).max(1).default(0.3),
-  /** Rate limit window in milliseconds */
-  rateLimitWindowMs: z.number().positive().default(60000),
-  /** Maximum requests per rate limit window */
-  rateLimitMaxRequests: z.number().positive().default(10),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
@@ -47,25 +48,12 @@ export function loadConfig(): Config {
   }
 
   const config = ConfigSchema.parse({
-    geminiApiKey: process.env.GEMINI_API_KEY || fileConfig.geminiApiKey,
-    geminiModel: process.env.GEMINI_MODEL || fileConfig.geminiModel,
     codexModel: process.env.CODEX_MODEL || fileConfig.codexModel,
+    agyModel: process.env.AGY_MODEL || fileConfig.agyModel,
     maxContextTokens: process.env.MAX_CONTEXT_TOKENS
       ? parseInt(process.env.MAX_CONTEXT_TOKENS)
       : fileConfig.maxContextTokens,
-    maxOutputTokens: process.env.MAX_OUTPUT_TOKENS
-      ? parseInt(process.env.MAX_OUTPUT_TOKENS)
-      : fileConfig.maxOutputTokens,
     reviewsDir: process.env.REVIEWS_DIR || fileConfig.reviewsDir,
-    temperature: process.env.TEMPERATURE
-      ? parseFloat(process.env.TEMPERATURE)
-      : fileConfig.temperature,
-    rateLimitWindowMs: process.env.RATE_LIMIT_WINDOW_MS
-      ? parseInt(process.env.RATE_LIMIT_WINDOW_MS)
-      : fileConfig.rateLimitWindowMs,
-    rateLimitMaxRequests: process.env.RATE_LIMIT_MAX_REQUESTS
-      ? parseInt(process.env.RATE_LIMIT_MAX_REQUESTS)
-      : fileConfig.rateLimitMaxRequests,
   });
 
   return config;

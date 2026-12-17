@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildReviewPrompt, getSystemPrompt, ReviewRequest } from "./base.js";
+import { buildReviewPrompt, composeWriterPrompt, getSystemPrompt, ReviewRequest } from "./base.js";
 
 describe("getSystemPrompt", () => {
   it("returns task prompt when hasTask is true", () => {
@@ -84,7 +84,7 @@ describe("buildReviewPrompt", () => {
 
     expect(prompt).toContain("<task>");
     expect(prompt).toContain("Analyze security vulnerabilities");
-    expect(prompt).toContain("<reference-instructions>");
+    expect(prompt).not.toContain("Review guidelines here");
     expect(prompt).toContain("<code-context>");
     expect(prompt).toContain("const x = 1;");
   });
@@ -128,33 +128,6 @@ describe("buildReviewPrompt", () => {
 
     expect(prompt).toContain("## Focus Areas");
     expect(prompt).toContain("- Security");
-  });
-
-  it("includes custom prompt as additional instructions", () => {
-    const request: ReviewRequest = {
-      instructions: "Guidelines",
-      context: "Code",
-      customPrompt: "Pay special attention to error handling",
-    };
-
-    const prompt = buildReviewPrompt(request);
-
-    expect(prompt).toContain("## Additional Instructions");
-    expect(prompt).toContain("Pay special attention to error handling");
-  });
-
-  it("includes custom prompt in task mode", () => {
-    const request: ReviewRequest = {
-      instructions: "Guidelines",
-      context: "Code",
-      task: "Review",
-      customPrompt: "Be concise",
-    };
-
-    const prompt = buildReviewPrompt(request);
-
-    expect(prompt).toContain("## Additional Instructions");
-    expect(prompt).toContain("Be concise");
   });
 
   it("wraps sections with XML tags", () => {
@@ -214,5 +187,28 @@ describe("buildReviewPrompt", () => {
     const prompt = buildReviewPrompt(request);
 
     expect(prompt).not.toContain("Specific Pitfalls");
+  });
+});
+
+describe("composeWriterPrompt", () => {
+  const base = { methodology: "## Writing for the Author", verified: "## Change\nFix totals." };
+
+  it("asks for an overview from Claude's notes, then the review", () => {
+    const prompt = composeWriterPrompt(base);
+
+    expect(prompt).toContain("staff engineer from outside the project");
+    expect(prompt).toContain("from the `## Change` notes");
+    expect(prompt.indexOf("`## Overview`")).toBeLessThan(prompt.indexOf("`## Review`"));
+    expect(prompt).toContain("<verified-findings>\n## Change\nFix totals.\n</verified-findings>");
+    expect(prompt).not.toContain("<drafts>");
+    expect(prompt.endsWith("</methodology>")).toBe(true);
+  });
+
+  it("merges drafts for a task, with notes in place of findings", () => {
+    const prompt = composeWriterPrompt({ ...base, drafts: "Draft A" });
+
+    expect(prompt).toContain("<drafts>\nDraft A\n</drafts>");
+    expect(prompt).toContain("<verified-notes>");
+    expect(prompt).not.toContain("## Overview");
   });
 });

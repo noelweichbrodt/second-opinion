@@ -10,8 +10,6 @@ import {
   executeReview,
   EgressSummary,
 } from "./tools/review.js";
-import { loadConfig } from "./config.js";
-import { getAvailableProviders } from "./providers/index.js";
 
 /**
  * The wire inputSchema is derived from the zod schema so validation and the
@@ -82,23 +80,17 @@ export function createServer(): Server {
   );
 
   // List available tools
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const config = loadConfig();
-    const providers = getAvailableProviders(config);
-    const providerList = providers.length > 0 ? providers.join(", ") : "none configured";
-
-    return {
-      tools: [
-        {
-          name: "second_opinion",
-          description:
-            `External review from Gemini (in-process), Codex (a /codex:rescue handoff), or both (consensus). Available: ${providerList}. ` +
-            "Bundles context and code; writes review and egress files. Complete handoffs via /second-opinion.",
-          inputSchema: buildToolInputSchema(),
-        },
-      ],
-    };
-  });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [
+      {
+        name: "second_opinion",
+        description:
+          "External review by Codex (codex CLI), Gemini (agy), or both (consensus). " +
+          "Bundles context; writes prompts, a review file, and an egress manifest; returns the review and write commands. Complete via /second-opinion.",
+        inputSchema: buildToolInputSchema(),
+      },
+    ],
+  }));
 
   // Handle tool calls
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -130,47 +122,19 @@ export function createServer(): Server {
         );
       }
 
-      if (result.handoff) {
-        return textResult({
-          handoff: true,
-          provider: result.provider,
-          model: result.model,
-          promptFile: result.promptFile,
-          reviewFile: result.reviewFile,
-          egressManifestFile: result.egressManifestFile,
-          rescueCommand: result.rescueCommand,
-          verifyCommand: result.verifyCommand,
-          spliceCommand: result.spliceCommand,
-          filesReviewed: result.filesReviewed,
-          contextTokens: result.contextTokens,
-          egress: leanEgress(result.summary),
-          budgetWarnings: leanWarnings(result.budgetWarnings),
-          // Status only — the full Gemini review is already in reviewFile,
-          // which Claude reads once for synthesis. A preview here would be
-          // paid for and then discarded.
-          gemini: result.gemini && {
-            model: result.gemini.model,
-            tokensUsed: result.gemini.tokensUsed,
-            error: result.gemini.error,
-          },
-          prDetectionFailure: result.prDetectionFailure,
-        });
-      }
-
-      // Return success response for actual review
       return textResult({
-        success: true,
-        reviewFile: result.reviewFile,
-        egressManifestFile: result.egressManifestFile,
         provider: result.provider,
-        model: result.model,
+        models: result.models,
+        reviewFile: result.reviewFile,
+        verifiedFile: result.verifiedFile,
+        egressManifestFile: result.egressManifestFile,
+        reviewCommand: result.reviewCommand,
+        writeCommand: result.writeCommand,
         filesReviewed: result.filesReviewed,
         contextTokens: result.contextTokens,
-        tokensUsed: result.tokensUsed,
         egress: leanEgress(result.summary),
         budgetWarnings: leanWarnings(result.budgetWarnings),
         prDetectionFailure: result.prDetectionFailure,
-        reviewPreview: result.review.substring(0, 500) + (result.review.length > 500 ? "..." : ""),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

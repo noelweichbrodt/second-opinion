@@ -5,52 +5,13 @@ import { createTempDir, cleanupTempDir, createProjectStructure } from "./test-ut
 // Mock config before imports
 vi.mock("./config.js", () => ({
   loadConfig: () => ({
-    geminiApiKey: "test-gemini-key",
-    geminiModel: "gemini-2.0-flash-exp",
-    codexModel: "gpt-5.6-sol",
+    codexModel: "gpt-6.3-astra",
     maxContextTokens: 100000,
-    maxOutputTokens: 32768,
     reviewsDir: "second-opinions",
-    temperature: 0.3,
-    rateLimitWindowMs: 60000,
-    rateLimitMaxRequests: 10,
   }),
   loadReviewInstructions: () => "# Review Instructions\nBe constructive.",
   getClaudeProjectsDir: () => "/mock/projects",
 }));
-
-// Mock API-backed provider behavior while retaining the real Codex prompt and
-// rescue-command helpers used by the handoff path.
-vi.mock("./providers/index.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./providers/index.js")>();
-
-  return {
-    ...actual,
-    getAvailableProviders: () => ["gemini", "codex", "consensus"],
-    createProvider: vi.fn().mockReturnValue({
-      name: "gemini",
-      review: vi.fn().mockResolvedValue({
-        review: "# Mock Review\n\nLooks good!",
-        model: "gemini-2.0-flash-exp",
-        tokensUsed: 500,
-      }),
-    }),
-    getConsensusReview: vi.fn(
-      async (
-        _request: unknown,
-        _config: unknown,
-        handoff: unknown
-      ) => ({
-        gemini: {
-          review: "G".repeat(1200),
-          model: "gemini-2.0-flash-exp",
-          tokensUsed: 400,
-        },
-        codex: handoff,
-      })
-    ),
-  };
-});
 
 // Store handlers captured from the Server mock
 type RequestHandler = (request: unknown) => Promise<unknown>;
@@ -178,7 +139,7 @@ describe("executeReview integration", () => {
     expect(result.totalTokens).toBeGreaterThan(0);
   });
 
-  it("executes actual review and creates files", async () => {
+  it("prepares a review and returns the runner commands", async () => {
     const result = await executeReview({
       provider: "gemini",
       projectPath: tmpDir,
@@ -191,13 +152,12 @@ describe("executeReview integration", () => {
       dryRun: false,
     });
 
-    if (result.dryRun) throw new Error("Expected actual review");
+    if (result.dryRun) throw new Error("Expected a prepared review");
 
-    expect(result.review).toBeDefined();
     expect(result.reviewFile).toContain(".md");
     expect(result.egressManifestFile).toContain(".egress.json");
-    expect(result.provider).toBe("gemini");
-    expect(result.model).toBeDefined();
+    expect(result.models).toBe("Gemini (agy default); Gemini (agy default) writes it up");
+    expect(result.reviewCommand).toContain(" review ");
   });
 
   it("throws on invalid projectPath", async () => {
@@ -231,81 +191,6 @@ describe("executeReview integration", () => {
   });
 });
 
-describe("Response structures", () => {
-  it("dry run response has expected fields", () => {
-    // Test the expected structure of dry run responses
-    const dryRunResponse = {
-      dryRun: true,
-      provider: "gemini",
-      summary: {
-        projectFilesSent: 5,
-        projectFilePaths: ["/a.ts", "/b.ts"],
-        externalFilesSent: 0,
-        externalFilePaths: [],
-        externalLocations: [],
-        blockedFiles: [],
-        provider: "gemini",
-      },
-      totalTokens: 1000,
-    };
-
-    expect(dryRunResponse.dryRun).toBe(true);
-    expect(dryRunResponse.summary.projectFilesSent).toBe(5);
-    expect(dryRunResponse.totalTokens).toBe(1000);
-    expect(Array.isArray(dryRunResponse.summary.projectFilePaths)).toBe(true);
-    expect(Array.isArray(dryRunResponse.summary.blockedFiles)).toBe(true);
-  });
-
-  it("actual review response has expected fields", () => {
-    // Test the expected structure of review responses
-    const reviewResponse = {
-      success: true,
-      reviewFile: "/project/second-opinions/review.md",
-      egressManifestFile: "/project/second-opinions/review.egress.json",
-      provider: "gemini",
-      model: "gemini-2.0-flash-exp",
-      filesReviewed: 5,
-      contextTokens: 1000,
-      tokensUsed: 500,
-      summary: {
-        projectFilesSent: 5,
-        projectFilePaths: [],
-        externalFilesSent: 0,
-        externalFilePaths: [],
-        externalLocations: [],
-        blockedFiles: [],
-        provider: "gemini",
-      },
-      reviewPreview: "# Review\n\nLooks good!...",
-    };
-
-    expect(reviewResponse.success).toBe(true);
-    expect(reviewResponse.reviewFile).toContain(".md");
-    expect(reviewResponse.egressManifestFile).toContain(".egress.json");
-    expect(typeof reviewResponse.filesReviewed).toBe("number");
-    expect(typeof reviewResponse.contextTokens).toBe("number");
-    expect(typeof reviewResponse.tokensUsed).toBe("number");
-  });
-
-  it("error response has expected fields", () => {
-    const errorResponse = {
-      success: false,
-      error: "API Error: rate limit exceeded",
-    };
-
-    expect(errorResponse.success).toBe(false);
-    expect(typeof errorResponse.error).toBe("string");
-  });
-
-  it("review preview is truncated for long reviews", () => {
-    const longReview = "x".repeat(1000);
-    const preview = longReview.substring(0, 500) + (longReview.length > 500 ? "..." : "");
-
-    expect(preview.length).toBe(503); // 500 + "..."
-    expect(preview.endsWith("...")).toBe(true);
-  });
-});
-
 describe("Tool schema structure", () => {
   it("defines correct tool properties", () => {
     // Verify the expected properties that would be in the tool schema
@@ -320,11 +205,8 @@ describe("Tool schema structure", () => {
       "includeTests",
       "includeTypes",
       "maxInputTokens",
-      "maxOutputTokens",
       "prNumber",
-      "temperature",
       "sessionName",
-      "customPrompt",
       "focusAreas",
       "includeFiles",
       "allowExternalFiles",
@@ -393,10 +275,10 @@ describe("ListToolsRequestSchema handler", () => {
     const result = await handler!({});
 
     const tool = (result as { tools: { description: string }[] }).tools[0];
-    expect(tool.description).toContain("gemini");
-    expect(tool.description).toContain("codex");
+    expect(tool.description).toContain("Codex (codex CLI)");
+    expect(tool.description).toContain("Gemini (agy)");
     expect(tool.description).toContain("consensus");
-    expect(tool.description).toContain("/codex:rescue");
+    expect(tool.description).toContain("/second-opinion");
   });
 
   it("includes correct input schema properties", async () => {
@@ -410,7 +292,7 @@ describe("ListToolsRequestSchema handler", () => {
     expect(tool.inputSchema.properties).toHaveProperty("includeFiles");
   });
 
-  it("describes the provider enum and temperature's Gemini-only scope", async () => {
+  it("describes the provider enum and its deprecated alias", async () => {
     const handler = capturedHandlers.get("tools/list");
     const result = await handler!({});
 
@@ -425,7 +307,6 @@ describe("ListToolsRequestSchema handler", () => {
       }[];
     }).tools[0];
     const provider = tool.inputSchema.properties.provider;
-    const temperature = tool.inputSchema.properties.temperature;
 
     expect(provider.enum).toEqual([
       "gemini",
@@ -436,8 +317,6 @@ describe("ListToolsRequestSchema handler", () => {
     expect(provider.description).toContain(
       "'openai' is a deprecated alias for 'codex'"
     );
-    expect(temperature.description).toContain("Gemini-only");
-    expect(temperature.description).toContain("ignored for codex");
   });
 
   it("derives the wire schema from the zod schema (parity guard)", async () => {
@@ -462,8 +341,7 @@ describe("ListToolsRequestSchema handler", () => {
     // Constraint semantics survive generation.
     expect(schema.type).toBe("object");
     expect(schema.required).toEqual(["provider", "projectPath"]);
-    expect(schema.properties.temperature.minimum).toBe(0);
-    expect(schema.properties.temperature.maximum).toBe(1);
+    expect(schema.properties).not.toHaveProperty("temperature");
     expect(schema.properties.includeConversation.default).toBe(true);
     expect(schema.properties.allowExternalFiles.default).toBe(false);
     expect(schema.properties.dryRun.default).toBe(false);
@@ -566,20 +444,19 @@ describe("CallToolRequestSchema handler", () => {
     expect(result).toHaveProperty("content");
     const content = (result as { content: { text: string }[] }).content[0].text;
     const parsed = JSON.parse(content);
-    expect(parsed.success).toBe(true);
     expect(parsed.reviewFile).toBeDefined();
     expect(parsed.egressManifestFile).toBeDefined();
   });
 
-  it("returns the complete Codex handoff without a review preview", async () => {
+  it("returns a lean prepared-review response", async () => {
     const handler = capturedHandlers.get("tools/call");
     const request = {
       params: {
         name: "second_opinion",
         arguments: {
-          provider: "codex",
+          provider: "consensus",
           projectPath: tmpDir,
-          sessionName: "codex-handoff-response",
+          sessionName: "prepared-response",
           includeFiles: ["src/index.ts"],
           includeConversation: false,
           includeDependencies: false,
@@ -592,19 +469,16 @@ describe("CallToolRequestSchema handler", () => {
     };
 
     const result = await handler!(request);
-
-    expect(result).toHaveProperty("content");
     const content = (result as { content: { text: string }[] }).content[0].text;
     const parsed = JSON.parse(content);
 
     expect(parsed).toMatchObject({
-      handoff: true,
-      provider: "codex",
-      model: "gpt-5.6-sol",
+      provider: "consensus",
+      models: "Codex gpt-6.3-astra + Gemini (agy default); Gemini (agy default) writes it up",
       filesReviewed: expect.any(Number),
       contextTokens: expect.any(Number),
       egress: {
-        provider: "codex",
+        provider: "consensus",
         projectFilesSent: expect.any(Number),
         externalFilesSent: expect.any(Number),
         blockedFiles: expect.any(Number),
@@ -614,25 +488,14 @@ describe("CallToolRequestSchema handler", () => {
     // Full path arrays live in the egress manifest, not the tool result.
     expect(parsed).not.toHaveProperty("summary");
     expect(parsed.egress).not.toHaveProperty("projectFilePaths");
-    expect(path.isAbsolute(parsed.promptFile)).toBe(true);
-    expect(parsed.promptFile).toMatch(/\.prompt\.md$/);
-    expect(path.isAbsolute(parsed.reviewFile)).toBe(true);
-    expect(parsed.reviewFile).toMatch(/\.md$/);
-    expect(path.isAbsolute(parsed.egressManifestFile)).toBe(true);
-    expect(parsed.egressManifestFile).toMatch(/\.egress\.json$/);
-    expect(parsed.rescueCommand).toContain(
-      "/codex:rescue --model gpt-5.6-sol --fresh"
-    );
-    expect(parsed.rescueCommand).toContain(parsed.promptFile);
-    expect(parsed.rescueCommand).not.toContain("--effort");
-    expect(parsed.verifyCommand).toContain("verify-review.js");
-    expect(parsed.verifyCommand).toContain(parsed.reviewFile);
-    expect(parsed.spliceCommand).toContain("splice-codex-result.js");
-    // JOB_ID is deliberately metacharacter-free (`<job-id>` would be a Bash
-    // redirection).
-    expect(parsed.spliceCommand).toContain(" JOB_ID ");
-    expect(parsed.spliceCommand).not.toContain("<");
-    expect(parsed).not.toHaveProperty("reviewPreview");
+    for (const file of [parsed.reviewFile, parsed.verifiedFile, parsed.egressManifestFile]) {
+      expect(path.isAbsolute(file)).toBe(true);
+    }
+    expect(parsed.verifiedFile).toMatch(/verified\.md$/);
+    expect(parsed.reviewCommand).toMatch(/run\.js' review '.+job\.json'$/);
+    expect(parsed.writeCommand).toMatch(/run\.js' write '.+job\.json'$/);
+    // No effort flag anywhere: the CLIs keep their configured effort.
+    expect(parsed.reviewCommand).not.toContain("--effort");
     // Key absent entirely (not null/undefined) when there are no warnings —
     // that is what keeps the lean response lean.
     expect("budgetWarnings" in parsed).toBe(false);
@@ -669,7 +532,6 @@ describe("CallToolRequestSchema handler", () => {
       const content = (result as { content: { text: string }[] }).content[0].text;
       const parsed = JSON.parse(content);
 
-      expect(parsed.handoff).toBe(true);
       expect(Array.isArray(parsed.budgetWarnings)).toBe(true);
       expect(parsed.budgetWarnings.length).toBeGreaterThan(0);
       for (const warning of parsed.budgetWarnings) {
@@ -678,41 +540,6 @@ describe("CallToolRequestSchema handler", () => {
     } finally {
       cleanupTempDir(bigDir);
     }
-  });
-
-  it("serializes only a Gemini preview in the consensus handoff response", async () => {
-    const handler = capturedHandlers.get("tools/call");
-    const request = {
-      params: {
-        name: "second_opinion",
-        arguments: {
-          provider: "consensus",
-          projectPath: tmpDir,
-          sessionName: "consensus-preview-response",
-          includeFiles: ["src/index.ts"],
-          includeConversation: false,
-          includeDependencies: false,
-          includeDependents: false,
-          includeTests: false,
-          includeTypes: false,
-          dryRun: false,
-        },
-      },
-    };
-
-    const result = await handler!(request);
-
-    const content = (result as { content: { text: string }[] }).content[0].text;
-    const parsed = JSON.parse(content);
-
-    expect(parsed.handoff).toBe(true);
-    expect(parsed.provider).toBe("consensus");
-    // The full Gemini review lives in reviewFile, which Claude reads once for
-    // synthesis — the consensus result carries status only, no preview.
-    expect(parsed.gemini.model).toBe("gemini-2.0-flash-exp");
-    expect(parsed.gemini.tokensUsed).toBe(400);
-    expect(parsed.gemini).not.toHaveProperty("review");
-    expect(parsed.gemini).not.toHaveProperty("reviewPreview");
   });
 
   it("handles validation errors", async () => {

@@ -196,6 +196,5 @@ if (fs.existsSync(skillPath)) {
 }
 
 console.log("\nSetup complete!");
-console.log("  GEMINI_API_KEY is optional and enables Gemini/consensus.");
-console.log("  Run `codex login` for Codex using ChatGPT-plan auth.");
-console.log("Install the openai-codex Claude Code plugin for /codex:rescue.");
+console.log("  Codex runs through the codex CLI: sign in with `codex login`.");
+console.log("  Gemini runs through the agy CLI: sign in to Antigravity.");

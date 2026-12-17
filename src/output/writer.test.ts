@@ -4,7 +4,7 @@ import * as path from "path";
 import * as os from "os";
 import {
   writeReview,
-  writePromptFile,
+  writeWorkFiles,
   writeEgressManifest,
   generateBaseFilename,
   deriveSessionName,
@@ -13,7 +13,7 @@ import {
 } from "./writer.js";
 
 describe("generateBaseFilename", () => {
-  it("uses the same base for handoff prompt and review files", () => {
+  it("uses one base name for the work folder and review files", () => {
     const metadata: ReviewMetadata = {
       sessionName: "Codex Handoff",
       provider: "codex",
@@ -124,7 +124,6 @@ describe("writeReview", () => {
       model: "gemini-2.0-flash-exp",
       timestamp: "2024-01-01T00:00:00Z",
       filesReviewed: [path.join(tmpDir, "src", "file.ts")],
-      tokensUsed: 1000,
     };
 
     const filePath = writeReview(tmpDir, "reviews", metadata, "Review body");
@@ -132,7 +131,6 @@ describe("writeReview", () => {
 
     expect(content).toContain("**Provider:** gemini (gemini-2.0-flash-exp)");
     expect(content).toContain("**Date:** 2024-01-01T00:00:00Z");
-    expect(content).toContain("**Tokens Used:** 1,000");
     expect(content).toContain("Review body");
   });
 
@@ -165,8 +163,15 @@ describe("writeReview", () => {
   });
 });
 
-describe("writePromptFile", () => {
-  const tmpDir = path.join(os.tmpdir(), "prompt-writer-test-" + Date.now());
+describe("writeWorkFiles", () => {
+  const tmpDir = path.join(os.tmpdir(), "work-files-test-" + Date.now());
+  const metadata: ReviewMetadata = {
+    sessionName: "Security Review",
+    provider: "codex",
+    model: "Codex gpt-6.3-astra",
+    timestamp: "2026-12-16T00:00:00Z",
+    filesReviewed: [],
+  };
 
   beforeAll(() => {
     fs.mkdirSync(tmpDir, { recursive: true });
@@ -176,49 +181,28 @@ describe("writePromptFile", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("writes a prompt beside the review using the same base filename", () => {
-    const metadata: ReviewMetadata = {
-      sessionName: "Security Review",
-      provider: "codex",
-      model: "gpt-5.6-sol",
-      timestamp: "2026-07-27T00:00:00Z",
-      filesReviewed: [],
-    };
+  it("writes into a folder named like the review file", () => {
+    const workDir = writeWorkFiles(tmpDir, "reviews", metadata, {
+      "codex.prompt.md": "# Codex prompt",
+    });
+    const reviewFile = writeReview(tmpDir, "reviews", metadata, "body");
 
-    const promptFile = writePromptFile(
-      tmpDir,
-      "reviews",
-      metadata,
-      "# Codex prompt"
-    );
-    const reviewFile = writeReview(
-      tmpDir,
-      "reviews",
-      metadata,
-      "<!-- placeholder -->"
-    );
+    expect(reviewFile).toBe(`${workDir}.md`);
+    expect(fs.readFileSync(path.join(workDir, "codex.prompt.md"), "utf-8")).toBe("# Codex prompt");
+  });
 
-    expect(promptFile).toBe(
-      path.join(tmpDir, "reviews", "security-review.codex.review.prompt.md")
-    );
-    expect(reviewFile).toBe(
-      path.join(tmpDir, "reviews", "security-review.codex.review.md")
-    );
-    expect(fs.readFileSync(promptFile, "utf-8")).toBe("# Codex prompt");
+  it("clears a rerun's stale files", () => {
+    const first = writeWorkFiles(tmpDir, "reviews", metadata, {});
+    fs.writeFileSync(path.join(first, "verified.md"), "stale findings");
+
+    const second = writeWorkFiles(tmpDir, "reviews", metadata, { "job.json": "{}" });
+
+    expect(second).toBe(first);
+    expect(fs.readdirSync(second)).toEqual(["job.json"]);
   });
 
   it("applies reviewsDir traversal validation", () => {
-    const metadata: ReviewMetadata = {
-      sessionName: "Test",
-      provider: "codex",
-      model: "gpt-5.6-sol",
-      timestamp: "2026-07-27T00:00:00Z",
-      filesReviewed: [],
-    };
-
-    expect(() =>
-      writePromptFile(tmpDir, "../escape", metadata, "prompt")
-    ).toThrow("path traversal");
+    expect(() => writeWorkFiles(tmpDir, "../escape", metadata, {})).toThrow("path traversal");
   });
 });
 
@@ -266,6 +250,8 @@ describe("writeEgressManifest", () => {
     expect(content.egress.externalFiles.count).toBe(1);
     expect(content.egress.blockedFiles).toHaveLength(1);
     expect(content.egress.totalFilesSent).toBe(6);
+    expect(content.access[0]).toContain("redacted copies");
+    expect(content.access[1]).toContain("verified findings");
   });
 
   it("relativizes project file paths", () => {

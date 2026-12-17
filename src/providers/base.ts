@@ -3,27 +3,19 @@ export interface ReviewRequest {
   context: string;
   task?: string;
   focusAreas?: string[];
-  customPrompt?: string;
-  /** Gemini-only generation temperature (0-1); Codex handoffs ignore it. */
-  temperature?: number;
   /** Language-specific pitfall hints to inject into the prompt (e.g., TypeScript gotchas). */
   languageHints?: string;
-  /** Maximum Gemini response tokens; Codex handoffs ignore it. */
-  maxOutputTokens?: number;
-  /** Unified git diff from the feature branch (base...HEAD). */
+  /** Unified git diff of the change: base...working tree. */
   branchDiff?: string;
 }
 
-export interface ReviewResponse {
-  review: string;
-  model: string;
-  tokensUsed?: number;
-}
+/** The CLIs that review: Codex through `codex exec`, Gemini through `agy`. */
+export type Reviewer = "codex" | "gemini";
 
-export interface ReviewProvider {
-  name: string;
-  review(request: ReviewRequest): Promise<ReviewResponse>;
-}
+export const reviewerName: Record<Reviewer, string> = {
+  codex: "Codex",
+  gemini: "Gemini",
+};
 
 /**
  * Compact system prompt for replacement tasks. Non-review deliverables do not
@@ -94,22 +86,8 @@ export function buildReviewPrompt(request: ReviewRequest): string {
       }
     }
 
-    if (request.customPrompt) {
-      parts.push("");
-      parts.push("## Additional Instructions");
-      parts.push("");
-      parts.push(request.customPrompt);
-    }
     parts.push("</task>");
     parts.push("");
-
-    // 4. Include instructions as reference material
-    if (request.instructions) {
-      parts.push("<reference-instructions>");
-      parts.push(request.instructions);
-      parts.push("</reference-instructions>");
-      parts.push("");
-    }
   } else {
     // Default: code review mode
     parts.push("<instructions>");
@@ -124,17 +102,11 @@ export function buildReviewPrompt(request: ReviewRequest): string {
       }
     }
 
-    if (request.customPrompt) {
-      parts.push("");
-      parts.push("## Additional Instructions");
-      parts.push("");
-      parts.push(request.customPrompt);
-    }
     parts.push("</instructions>");
     parts.push("");
   }
 
-  // 5. Language-specific hints
+  // 4. Language-specific hints
   if (request.languageHints) {
     parts.push("<language-hints>");
     parts.push(request.languageHints);
@@ -143,4 +115,103 @@ export function buildReviewPrompt(request: ReviewRequest): string {
   }
 
   return parts.join("\n");
+}
+
+/**
+ * Neither CLI takes a large bundle in one message (codex exec caps it at
+ * 1 MiB; agy keeps only the first ~190 KB), so both read files from a
+ * reading list. Codex reads the project; Gemini reads redacted copies in a
+ * temp folder. By default agy refuses reads outside that folder and shell
+ * commands, and a refusal ends the turn with no output. Asked to list or
+ * search, Gemini hands off to a subagent and answers before it returns.
+ */
+const GROUNDING: Record<Reviewer, string> = {
+  codex:
+    "Your working directory is the project, in a read-only sandbox. `<code-context>` lists the files most relevant to this change: read them, and anything else you need, from the working tree. Ground your output in code you have read.",
+  gemini:
+    "Your working directory holds redacted copies of the files `<code-context>` lists, at the paths it gives, and nothing else: the list is complete, and omitted files are not there. Read every one yourself with your file-reading tool, using those relative paths, not through subagents. Long files come in pages: read every page. Do not search the web. Reading anywhere else or running a command is refused, and a refusal ends your turn with no output. Ground your output in what you have read.",
+};
+
+/** One self-contained prompt document per reviewer CLI. */
+export function composeHandoffPrompt(
+  request: ReviewRequest,
+  reviewer: Reviewer
+): string {
+  const hasTask = Boolean(request.task);
+  const name = reviewerName[reviewer];
+  return [
+    hasTask ? "# External Task Handoff" : "# External Review Handoff",
+    "",
+    hasTask
+      ? `You are ${name} completing the task specified below.`
+      : `You are ${name} acting as an external reviewer.`,
+    "",
+    `- ${GROUNDING[reviewer]}`,
+    "- This is a read-only task. Do not modify any files.",
+    `- Produce the complete ${hasTask ? "deliverable" : "review"} markdown as your final message.`,
+    "",
+    "<system-instructions>",
+    getSystemPrompt(hasTask),
+    "</system-instructions>",
+    "",
+    buildReviewPrompt(request),
+  ].join("\n");
+}
+
+/** What the write step works from. `drafts` marks a task: merge, don't review. */
+export interface WriterInput {
+  methodology: string;
+  verified: string;
+  drafts?: string;
+}
+
+const TASK_RULES = [
+  "You are Gemini, writing the final deliverable for the task in `<drafts>`. Merge the drafts into one deliverable and apply every correction in `<verified-notes>`.",
+  "",
+  "- Keep every `file:line` and quoted line of code as the drafts give them, unless a note corrects it.",
+  "- Add no claim that neither draft makes.",
+  "- Follow *Writing for the Author* in `<methodology>`.",
+];
+
+const REVIEW_RULES = [
+  "You are Gemini, writing up a code review for two readers: the change's author, and a staff engineer from outside the project who has seen neither the codebase nor the change. Another engineer read the change and checked every finding against the code. `<verified-findings>` holds that engineer's notes: first `## Change`, on what the change is for, how the parts involved work, and the moves it makes; then the findings.",
+  "",
+  "Write two sections.",
+  "",
+  "`## Overview`, for the outside engineer, from the `## Change` notes:",
+  "",
+  "- What the change is for: the problem and why it matters, in two or three sentences.",
+  "- How the parts involved work, at a high level, so a newcomer can follow the rest.",
+  "- The major moves, one bullet each: what is added, removed, or rewired, and in which files. When the change rewires how parts connect, add a small plain-ASCII diagram.",
+  "- What the review found: the verdict, and how many findings at each severity.",
+  "",
+  "`## Review`, laid out by *Output Format* in `<methodology>`:",
+  "",
+  "- Keep each finding's severity, every `file:line`, every quoted line of code, and every fix exactly as given.",
+  "- Add no finding, drop no finding, and change no claim. Leave out anything listed as refuted.",
+  "- Open the Summary with the verdict.",
+  "",
+  "Say nothing the notes do not support. Follow *Writing for the Author* in `<methodology>` in both sections.",
+];
+
+const tagged = (tag: string, text?: string) =>
+  text ? [`<${tag}>`, text, `</${tag}>`, ""] : [];
+
+/**
+ * Gemini writes the final document. It runs sealed off from the repo, so it
+ * works from facts Claude checked against the code and changes how they
+ * read, never what they claim. Task drafts are merged rather than rewritten.
+ */
+export function composeWriterPrompt({ methodology, verified, drafts }: WriterInput): string {
+  return [
+    "# Final Write-up",
+    "",
+    ...(drafts ? TASK_RULES : REVIEW_RULES),
+    "",
+    "Produce the complete markdown as your final message. Use no tools: everything you need is below.",
+    "",
+    ...tagged("drafts", drafts),
+    ...tagged(drafts ? "verified-notes" : "verified-findings", verified),
+    ...tagged("methodology", methodology),
+  ].join("\n").trimEnd();
 }

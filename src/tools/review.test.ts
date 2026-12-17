@@ -1,75 +1,52 @@
 import { describe, it, expect, beforeAll, afterAll, vi, beforeEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import {
-  SecondOpinionInputSchema,
-  executeReview,
-  resetRateLimiter,
-} from "./review.js";
-import { verifyReviewFile } from "../output/verify-review.js";
-import { CODEX_REVIEW_PLACEHOLDER } from "../providers/codex.js";
-import { getRateLimiter } from "../security/rate-limiter.js";
+import { spawnSync } from "child_process";
+import { SecondOpinionInputSchema, executeReview } from "./review.js";
+import type { Job } from "../run.js";
 import { createTempDir, cleanupTempDir, createProjectStructure } from "../test-utils.js";
 
-const mockConfigState = vi.hoisted(() => ({
-  geminiApiKey: "test-gemini-key" as string | undefined,
-  maxContextTokens: 100000,
-}));
+const mockConfigState = vi.hoisted(() => ({ maxContextTokens: 100000 }));
 
-// Mock the config module
 vi.mock("../config.js", () => ({
   loadConfig: () => ({
-    geminiApiKey: mockConfigState.geminiApiKey,
-    geminiModel: "gemini-2.0-flash-exp",
-    codexModel: "gpt-5.6-sol",
+    codexModel: "gpt-6.3-astra",
+    agyModel: "gemini-4-neon-xhigh",
     maxContextTokens: mockConfigState.maxContextTokens,
-    maxOutputTokens: 32768,
     reviewsDir: "second-opinions",
-    temperature: 0.3,
-    rateLimitWindowMs: 60000,
-    rateLimitMaxRequests: 10,
   }),
   loadReviewInstructions: () => "# Review Instructions\nBe constructive.",
   getClaudeProjectsDir: () => "/mock/projects",
 }));
 
-// Mock the providers
-vi.mock("../providers/index.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../providers/index.js")>();
-
-  return {
-    ...actual,
-    createProvider: vi.fn().mockReturnValue({
-      name: "gemini",
-      review: vi.fn().mockResolvedValue({
-        review: "# Mock Review\n\nLooks good!",
-        model: "gemini-2.0-flash-exp",
-        tokensUsed: 500,
-      }),
-    }),
-    getConsensusReview: vi.fn(
-      async (
-        _request: unknown,
-        config: { geminiModel: string },
-        codex: unknown
-      ) => ({
-        gemini: {
-          review: "# Gemini Review\n\nLooks good from Gemini!",
-          model: config.geminiModel,
-          tokensUsed: 400,
-        },
-        codex,
-      })
-    ),
-  };
-});
-
 beforeEach(() => {
-  mockConfigState.geminiApiKey = "test-gemini-key";
   mockConfigState.maxContextTokens = 100000;
-  resetRateLimiter();
 });
+
+/** Narrow options: only the named files, no conversation or discovery. */
+const only = (projectPath: string, files: string[]) => ({
+  projectPath,
+  includeFiles: files,
+  includeConversation: false,
+  includeDependencies: false,
+  includeDependents: false,
+  includeTests: false,
+  includeTypes: false,
+  allowExternalFiles: false,
+  dryRun: false,
+});
+
+async function prepare(provider: "codex" | "gemini" | "consensus", projectPath: string, extra = {}) {
+  const result = await executeReview({ provider, ...only(projectPath, ["src/index.ts"]), ...extra });
+  if (result.dryRun) throw new Error("expected a prepared review");
+  const job = JSON.parse(
+    fs.readFileSync(path.join(path.dirname(result.verifiedFile), "job.json"), "utf-8")
+  ) as Job;
+  const prompt = (r: string) => fs.readFileSync(path.join(job.workDir, `${r}.prompt.md`), "utf-8");
+  const seed = (): Record<string, string> =>
+    JSON.parse(fs.readFileSync(path.join(job.workDir, "gemini.files.json"), "utf-8"));
+  return { result, job, prompt, seed };
+}
 
 describe("SecondOpinionInputSchema", () => {
   it("validates minimal required fields", () => {
@@ -189,7 +166,6 @@ describe("SecondOpinionInputSchema", () => {
       includeTypes: false,
       maxInputTokens: 50000,
       sessionName: "custom-name",
-      customPrompt: "Be brief",
       focusAreas: ["Errors"],
       dryRun: true,
     };
@@ -368,13 +344,14 @@ describe("executeReview - dry run mode", () => {
   });
 });
 
-describe("executeReview - actual execution", () => {
+describe("executeReview - prepared review", () => {
   let tmpDir: string;
 
   beforeAll(() => {
-    tmpDir = createTempDir("review-exec");
+    tmpDir = createTempDir("review-prepare");
     createProjectStructure(tmpDir, {
       "src/index.ts": "export const main = 1;",
+      "CLAUDE.md": "# Rules\n- Prefer the shortest expression.",
     });
   });
 
@@ -382,95 +359,161 @@ describe("executeReview - actual execution", () => {
     cleanupTempDir(tmpDir);
   });
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+  it("writes both prompts, a slotted review file, the job, and the egress manifest", async () => {
+    const { result, job } = await prepare("consensus", tmpDir, { sessionName: "slots" });
 
-  it("returns review result with all fields", async () => {
-    const result = await executeReview({
-      provider: "gemini",
-      projectPath: tmpDir,
-      includeFiles: ["src/index.ts"],
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      dryRun: false,
-    });
-
-    if (result.dryRun) throw new Error("Expected actual execution");
-
-    expect(result.review).toBeDefined();
-    expect(result.reviewFile).toBeDefined();
-    expect(result.egressManifestFile).toBeDefined();
-    expect(result.provider).toBe("gemini");
-    expect(result.model).toBeDefined();
-    expect(result.timestamp).toBeDefined();
-    expect(result.filesReviewed).toBeGreaterThan(0);
-    expect(result.summary).toBeDefined();
-  });
-
-  it("creates review file", async () => {
-    const result = await executeReview({
-      provider: "gemini",
-      projectPath: tmpDir,
-      includeFiles: ["src/index.ts"],
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      sessionName: "test-review",
-      dryRun: false,
-    });
-
-    if (result.dryRun) throw new Error("Expected actual execution");
-
-    expect(fs.existsSync(result.reviewFile)).toBe(true);
-    expect(result.reviewFile).toContain("test-review.gemini");
-  });
-
-  it("creates egress manifest file", async () => {
-    const result = await executeReview({
-      provider: "gemini",
-      projectPath: tmpDir,
-      includeFiles: ["src/index.ts"],
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      sessionName: "test-egress",
-      dryRun: false,
-    });
-
-    if (result.dryRun) throw new Error("Expected actual execution");
-
+    expect(job.reviewers).toEqual(["codex", "gemini"]);
+    expect(job.codexModel).toBe("gpt-6.3-astra");
+    expect(job.agyModel).toBe("gemini-4-neon-xhigh");
+    expect(result.models).toBe("Codex gpt-6.3-astra + Gemini gemini-4-neon-xhigh; Gemini gemini-4-neon-xhigh writes it up");
+    const review = fs.readFileSync(result.reviewFile, "utf-8");
+    for (const name of ["review", "verified", "codex", "gemini"]) {
+      expect(review).toContain(`<!-- second-opinion:${name} -->`);
+    }
+    expect(review).toContain(job.timestamp);
+    expect(fs.readFileSync(path.join(job.workDir, "review.template.md"), "utf-8")).toBe(review);
     expect(fs.existsSync(result.egressManifestFile)).toBe(true);
-    expect(result.egressManifestFile).toContain(".egress.json");
+    expect(fs.existsSync(result.verifiedFile)).toBe(false);
   });
 
-  it("passes task to provider when specified", async () => {
-    const { createProvider } = await import("../providers/index.js");
+  it("gives both reviewers a reading list, and Gemini redacted copies to read", async () => {
+    const { prompt, seed } = await prepare("consensus", tmpDir, { sessionName: "contents" });
 
-    await executeReview({
-      provider: "gemini",
-      projectPath: tmpDir,
-      task: "Analyze for security issues",
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      dryRun: false,
+    expect(prompt("codex")).toMatch(/^- src\/index\.ts$/m);
+    expect(prompt("codex")).toContain("read-only sandbox");
+    expect(prompt("gemini")).toMatch(/^- src\/index\.ts$/m);
+    expect(prompt("gemini")).toContain("redacted copies");
+    expect(prompt("gemini")).toContain("You are Gemini acting as an external reviewer.");
+    for (const r of ["codex", "gemini"]) expect(prompt(r)).not.toContain("export const main = 1;");
+    expect(seed()["src/index.ts"]).toBe("export const main = 1;");
+  });
+
+  it("sends the project's rule files with the bundle", async () => {
+    const { prompt, seed } = await prepare("gemini", tmpDir, { sessionName: "rules" });
+
+    expect(prompt("gemini")).toMatch(/^- CLAUDE\.md/m);
+    expect(seed()["CLAUDE.md"]).toContain("Prefer the shortest expression.");
+  });
+
+  it("seeds outside files at their own absolute paths, never above the folder", async () => {
+    const outside = fs.realpathSync(createTempDir("review-outside"));
+    createProjectStructure(outside, { "lib/x.ts": "near", "deep/lib/x.ts": "far" });
+    createProjectStructure(tmpDir, { "external/lib/x.ts": "own" });
+    const near = path.join(outside, "lib/x.ts");
+    const far = path.join(outside, "deep/lib/x.ts");
+    const { prompt, seed } = await prepare("gemini", tmpDir, {
+      sessionName: "external",
+      includeFiles: ["external/lib/x.ts", near, far],
+      allowExternalFiles: true,
     });
+    cleanupTempDir(outside);
 
-    const mockProvider = (createProvider as ReturnType<typeof vi.fn>).mock.results[0].value;
-    expect(mockProvider.review).toHaveBeenCalled();
+    expect(seed()).toMatchObject({
+      "external/lib/x.ts": "own",
+      [`.second-opinion/external${near}`]: "near",
+      [`.second-opinion/external${far}`]: "far",
+    });
+    expect(prompt("gemini")).toContain(`- .second-opinion/external${far}`);
+    expect(Object.keys(seed()).some((p) => p.split("/").includes(".."))).toBe(false);
+  });
 
-    const reviewCall = mockProvider.review.mock.calls[0][0];
-    expect(reviewCall.task).toBe("Analyze for security issues");
+  it("lists omitted files at paths inside Gemini's folder", async () => {
+    const outside = createTempDir("review-blocked");
+    fs.writeFileSync(path.join(outside, "notes.md"), "private");
+    createProjectStructure(tmpDir, { ".env": "SECRET=1" });
+    const { prompt } = await prepare("gemini", tmpDir, {
+      sessionName: "omitted",
+      includeFiles: ["src/index.ts", ".env", path.join(outside, "notes.md")],
+    });
+    cleanupTempDir(outside);
+
+    expect(prompt("gemini")).toMatch(/^- \.env$/m);
+    expect(prompt("gemini")).toMatch(/^- \.second-opinion\/external\/\S+\/notes\.md$/m);
+    expect(prompt("gemini")).not.toMatch(/^- \.\.\//m);
+  });
+
+  it("runs only the named reviewer and maps the openai alias to Codex", async () => {
+    const { job } = await prepare(SecondOpinionInputSchema.parse({ provider: "openai", projectPath: tmpDir }).provider as "codex", tmpDir, { sessionName: "alias" });
+
+    expect(job.reviewers).toEqual(["codex"]);
+  });
+
+  it("quotes paths in the runner commands", async () => {
+    const spaced = createTempDir("review dir $HOME");
+    createProjectStructure(spaced, { "src/index.ts": "export const main = 1;" });
+    try {
+      const { result } = await prepare("codex", spaced, { sessionName: "quoted" });
+      const jobFile = path.join(path.dirname(result.verifiedFile), "job.json");
+
+      expect(result.reviewCommand).toMatch(/^node '.+run\.js' review '.+'$/);
+      expect(result.reviewCommand).toContain(`'${jobFile}'`);
+      expect(result.writeCommand).toContain(" write ");
+    } finally {
+      cleanupTempDir(spaced);
+    }
+  });
+});
+
+describe("executeReview - Codex prompt limit", () => {
+  let tmpDir: string;
+
+  beforeAll(() => {
+    tmpDir = createTempDir("review-codex-limit");
+    spawnSync("git", ["init", "-q", "-b", "main"], { cwd: tmpDir });
+    spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: tmpDir });
+    createProjectStructure(tmpDir, { "src/index.ts": "export const main = 1;\n".repeat(45_000) });
+  });
+
+  afterAll(() => {
+    cleanupTempDir(tmpDir);
+  });
+
+  it("refuses a review whose Codex prompt codex exec would reject", async () => {
+    await expect(prepare("codex", tmpDir, { maxInputTokens: 2_000_000 })).rejects.toThrow(
+      "Lower maxInputTokens"
+    );
+    expect(fs.existsSync(path.join(tmpDir, "second-opinions"))).toBe(false);
+  });
+});
+
+describe("executeReview - replacement task prompt", () => {
+  let tmpDir: string;
+
+  beforeAll(() => {
+    tmpDir = createTempDir("review-task-prompt-test");
+    createProjectStructure(tmpDir, { "src/index.ts": "export const main = 1;" });
+  });
+
+  afterAll(() => {
+    cleanupTempDir(tmpDir);
+  });
+
+  it("omits review methodology and language hints from task prompts", async () => {
+    const { result, job, prompt } = await prepare("codex", tmpDir, {
+      task: "Write a migration guide for these changes.",
+      sessionName: "task-prompt",
+    });
+    const text = prompt("codex");
+
+    expect(job.task).toBe(true);
+    expect(text).toContain("Write a migration guide");
+    expect(text).toContain("Ground every claim");
+    expect(text).toContain("# External Task Handoff");
+    expect(text).not.toContain("acting as an external reviewer");
+    expect(text).not.toContain("# Review Instructions");
+    expect(text).not.toContain("<language-hints>");
+    expect(text).not.toContain("Report only issues you can verify");
+    expect(fs.readFileSync(result.reviewFile, "utf-8")).toContain("## Result");
+  });
+
+  it("keeps methodology and language hints in review prompts", async () => {
+    const { prompt } = await prepare("codex", tmpDir, { sessionName: "review-prompt" });
+    const text = prompt("codex");
+
+    expect(text).toContain("# Review Instructions");
+    expect(text).toContain("<language-hints>");
+    expect(text).toContain("Report only issues you can verify");
+    expect(text).toContain("# External Review Handoff");
   });
 });
 
@@ -564,284 +607,6 @@ describe("executeReview - egress summary", () => {
   });
 });
 
-describe("executeReview - Codex handoff", () => {
-  let tmpDir: string;
-
-  beforeAll(() => {
-    tmpDir = createTempDir("review-codex");
-    createProjectStructure(tmpDir, {
-      "src/index.ts": "export const main = 1;",
-    });
-  });
-
-  afterAll(() => {
-    cleanupTempDir(tmpDir);
-  });
-
-  it("writes a self-contained prompt, placeholder review, and egress manifest without consuming the limiter", async () => {
-    const limiter = getRateLimiter();
-    const remainingBefore = limiter.getRemainingRequests();
-
-    const result = await executeReview({
-      provider: "codex",
-      projectPath: tmpDir,
-      includeFiles: ["src/index.ts"],
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      sessionName: "codex-handoff",
-      dryRun: false,
-    });
-
-    if (result.dryRun || !result.handoff) {
-      throw new Error("Expected Codex handoff");
-    }
-
-    expect(result.provider).toBe("codex");
-    expect(result.model).toBe("gpt-5.6-sol");
-    expect(path.isAbsolute(result.promptFile)).toBe(true);
-    expect(result.promptFile).toContain(
-      "codex-handoff.codex.review.prompt.md"
-    );
-    expect(fs.existsSync(result.promptFile)).toBe(true);
-    expect(fs.existsSync(result.reviewFile)).toBe(true);
-    expect(fs.existsSync(result.egressManifestFile)).toBe(true);
-
-    const prompt = fs.readFileSync(result.promptFile, "utf-8");
-    expect(prompt).toContain("Codex External Review Handoff");
-    expect(prompt).toContain("read-only task");
-    expect(prompt).toContain("Do not modify any files");
-    expect(prompt.indexOf("Codex External Review Handoff")).toBeLessThan(
-      prompt.indexOf("<system-instructions>")
-    );
-    expect(prompt.indexOf("<system-instructions>")).toBeLessThan(
-      prompt.lastIndexOf("<code-context>")
-    );
-    // Anchor on the delimiter, not the bare token: the system prompt refers to
-    // "the review methodology in <instructions>", so a substring match would
-    // find that reference rather than the section it points at.
-    expect(prompt.lastIndexOf("<code-context>")).toBeLessThan(
-      prompt.indexOf("\n<instructions>\n")
-    );
-
-    const review = fs.readFileSync(result.reviewFile, "utf-8");
-    expect(review).toContain("**Provider:** codex (gpt-5.6-sol)");
-    expect(review).toContain(
-      "<!-- Paste the verbatim /codex:rescue output below this line -->"
-    );
-
-    const manifest = JSON.parse(
-      fs.readFileSync(result.egressManifestFile, "utf-8")
-    );
-    expect(manifest.provider).toBe("codex");
-    expect(manifest.model).toBe("gpt-5.6-sol");
-
-    expect(result.rescueCommand).toContain(
-      "/codex:rescue --model gpt-5.6-sol --fresh"
-    );
-    expect(result.rescueCommand).toContain(result.promptFile);
-    expect(result.rescueCommand).not.toContain("--effort");
-    expect(limiter.getRemainingRequests()).toBe(remainingBefore);
-  });
-
-  it("normalizes the deprecated openai alias to a Codex handoff", async () => {
-    const input = SecondOpinionInputSchema.parse({
-      provider: "openai",
-      projectPath: tmpDir,
-      includeFiles: ["src/index.ts"],
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      sessionName: "deprecated-alias",
-      dryRun: false,
-    });
-
-    const result = await executeReview(input);
-
-    if (result.dryRun || !result.handoff) {
-      throw new Error("Expected Codex handoff");
-    }
-
-    expect(result.provider).toBe("codex");
-    expect(result.promptFile).toContain("deprecated-alias.codex");
-  });
-});
-
-describe("executeReview - consensus handoff and fallback", () => {
-  let tmpDir: string;
-
-  beforeAll(() => {
-    tmpDir = createTempDir("review-consensus");
-    createProjectStructure(tmpDir, {
-      "src/index.ts": "export const main = 1;",
-    });
-  });
-
-  afterAll(() => {
-    cleanupTempDir(tmpDir);
-  });
-
-  it("returns Gemini's result with the Codex handoff fields", async () => {
-    const result = await executeReview({
-      provider: "consensus",
-      projectPath: tmpDir,
-      includeFiles: ["src/index.ts"],
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      sessionName: "consensus-review",
-      dryRun: false,
-    });
-
-    if (result.dryRun || !result.handoff) {
-      throw new Error("Expected consensus handoff");
-    }
-
-    expect(result.provider).toBe("consensus");
-    expect(result.gemini).toEqual(
-      expect.objectContaining({
-        review: expect.stringContaining("Looks good from Gemini"),
-        model: "gemini-2.0-flash-exp",
-        tokensUsed: 400,
-      })
-    );
-    expect(result.promptFile).toContain(
-      "consensus-review.consensus.review.prompt.md"
-    );
-    expect(result.rescueCommand).toContain("--model gpt-5.6-sol");
-    expect(result.rescueCommand).not.toContain("--effort");
-
-    const review = fs.readFileSync(result.reviewFile, "utf-8");
-    expect(review).toContain("## Synthesis");
-    expect(review).toContain("## Gemini's Review");
-    expect(review).toContain("Looks good from Gemini");
-    expect(review).toContain("## Codex Review");
-    expect(review).toContain(
-      "<!-- Paste the verbatim /codex:rescue output below this line -->"
-    );
-  });
-
-  it("falls back to a Codex-only handoff when Gemini is not configured", async () => {
-    mockConfigState.geminiApiKey = undefined;
-    const limiter = getRateLimiter();
-    const remainingBefore = limiter.getRemainingRequests();
-
-    const result = await executeReview({
-      provider: "consensus",
-      projectPath: tmpDir,
-      includeFiles: ["src/index.ts"],
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      sessionName: "consensus-fallback",
-      dryRun: false,
-    });
-
-    if (result.dryRun || !result.handoff) {
-      throw new Error("Expected Codex fallback handoff");
-    }
-
-    expect(result.provider).toBe("codex");
-    expect(result.summary.provider).toBe("codex");
-    expect(result.gemini).toBeUndefined();
-    expect(limiter.getRemainingRequests()).toBe(remainingBefore);
-  });
-
-  it("degrades a Gemini rate-limit trip to gemini.error without destroying the handoff", async () => {
-    const limiter = getRateLimiter();
-    for (let i = 0; i < 50 && limiter.checkAndRecord().allowed; i++) {
-      // Exhaust the window so the consensus Gemini half is rate limited.
-    }
-
-    const result = await executeReview({
-      provider: "consensus",
-      projectPath: tmpDir,
-      includeFiles: ["src/index.ts"],
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      sessionName: "consensus-rate-limited",
-      dryRun: false,
-    });
-
-    if (result.dryRun || !result.handoff) {
-      throw new Error("Expected consensus handoff despite rate limit");
-    }
-
-    expect(result.provider).toBe("consensus");
-    expect(result.gemini?.error).toMatch(/Rate limited/);
-    expect(fs.existsSync(result.promptFile)).toBe(true);
-    expect(fs.existsSync(result.reviewFile)).toBe(true);
-    expect(fs.existsSync(result.egressManifestFile)).toBe(true);
-
-    const review = fs.readFileSync(result.reviewFile, "utf-8");
-    expect(review).toContain("Rate limited");
-    expect(review).toContain(
-      "<!-- Paste the verbatim /codex:rescue output below this line -->"
-    );
-    expect(result.rescueCommand).not.toContain("--effort");
-  });
-
-  it("rejects a rate-limited gemini-only call before contacting the API or writing files", async () => {
-    const limiter = getRateLimiter();
-    for (let i = 0; i < 50 && limiter.checkAndRecord().allowed; i++) {
-      // Exhaust the window so the gemini-only path is rate limited.
-    }
-
-    await expect(
-      executeReview({
-        provider: "gemini",
-        projectPath: tmpDir,
-        includeFiles: ["src/index.ts"],
-        includeConversation: false,
-        includeDependencies: false,
-        includeDependents: false,
-        includeTests: false,
-        includeTypes: false,
-        sessionName: "gemini-rate-limited",
-        dryRun: false,
-      })
-    ).rejects.toThrow(/Rate limited/);
-
-    expect(
-      fs.existsSync(
-        path.join(
-          tmpDir,
-          "second-opinions",
-          "gemini-rate-limited.gemini.review.md"
-        )
-      )
-    ).toBe(false);
-  });
-
-  it("keeps consensus in dry-run output when Gemini is configured", async () => {
-    const result = await executeReview({
-      provider: "consensus",
-      projectPath: tmpDir,
-      includeFiles: ["src/index.ts"],
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      dryRun: true,
-    });
-
-    expect(result.dryRun).toBe(true);
-    expect(result.provider).toBe("consensus");
-  });
-});
-
 describe("executeReview - context budget resolution", () => {
   let tmpDir: string;
 
@@ -903,181 +668,25 @@ describe("executeReview - context budget resolution", () => {
   });
 });
 
-describe("executeReview - helper command shell safety", () => {
+describe("executeReview Gemini diff", () => {
   let tmpDir: string;
 
   beforeAll(() => {
-    // Spaces and a `$` in the project path: these commands run through Bash,
-    // unlike rescueCommand (consumed by a slash-command forwarder).
-    tmpDir = createTempDir("review-cmd $afe test");
-    createProjectStructure(tmpDir, {
-      "src/index.ts": "export const main = 1;",
-    });
+    tmpDir = createTempDir("review-gemini-diff");
+    spawnSync("git", ["init", "-q", "-b", "main"], { cwd: tmpDir });
+    spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: tmpDir });
+    createProjectStructure(tmpDir, { "src/index.ts": "export const main = 1;\n" });
   });
 
   afterAll(() => {
     cleanupTempDir(tmpDir);
   });
 
-  it("quotes paths in verifyCommand and spliceCommand", async () => {
-    const result = await executeReview({
-      provider: "codex",
-      projectPath: tmpDir,
-      sessionName: "cmd-safety",
-      includeFiles: ["src/index.ts"],
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      dryRun: false,
-    });
+  it("gives Gemini the diff as a file to read first, not inline", async () => {
+    const { prompt, seed } = await prepare("gemini", tmpDir, { sessionName: "diff" });
 
-    if (result.dryRun || !result.handoff) throw new Error("expected handoff");
-
-    // Every path argument is single-quoted; JOB_ID stays a bare token; the
-    // --expect timestamp binds the splice to this exact handoff.
-    expect(result.verifyCommand).toMatch(
-      /^node '[^']+verify-review\.js' '[^']+\.md'$/
-    );
-    expect(result.spliceCommand).toMatch(
-      /^node '[^']+splice-codex-result\.js' JOB_ID --expect '\d{4}-\d{2}-\d{2}T[^']+' '[^']+\.md'$/
-    );
-    expect(result.verifyCommand).toContain(`'${result.reviewFile}'`);
-    // The bound timestamp is the one written into the review file header.
-    const expectMatch = result.spliceCommand.match(/--expect '([^']+)'/);
-    expect(
-      fs.readFileSync(result.reviewFile, "utf-8")
-    ).toContain(`**Date:** ${expectMatch![1]}`);
-
-    // A POSIX-style tokenization of the quoted command yields the review
-    // file path intact — spaces and $ preserved, no word-splitting.
-    const tokens = result.verifyCommand.match(/'[^']*'|\S+/g)!;
-    expect(tokens).toHaveLength(3);
-    expect(tokens[2].slice(1, -1)).toBe(result.reviewFile);
-    expect(result.reviewFile).toContain(" ");
-    expect(result.reviewFile).toContain("$");
-  });
-
-  it("verifier stays in lockstep with the real codex-only placeholder body", async () => {
-    const result = await executeReview({
-      provider: "codex",
-      projectPath: tmpDir,
-      sessionName: "verify-lockstep",
-      includeFiles: ["src/index.ts"],
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      dryRun: false,
-    });
-
-    if (result.dryRun || !result.handoff) throw new Error("expected handoff");
-
-    // Pending: real placeholder body → FAIL.
-    expect(verifyReviewFile(result.reviewFile).ok).toBe(false);
-
-    // Near-empty splice: the placeholder body's own boilerplate (the "run
-    // the handoff command" text and fenced rescue command) must not count
-    // as review content.
-    const pending = fs.readFileSync(result.reviewFile, "utf-8");
-    fs.writeFileSync(
-      result.reviewFile,
-      pending.replace(CODEX_REVIEW_PLACEHOLDER, "ok.")
-    );
-    const nearEmpty = verifyReviewFile(result.reviewFile);
-    expect(nearEmpty.ok).toBe(false);
-    expect(nearEmpty.message).toContain("empty or too short");
-
-    // Real-sized splice → OK.
-    fs.writeFileSync(
-      result.reviewFile,
-      pending.replace(
-        CODEX_REVIEW_PLACEHOLDER,
-        "## Summary\n\n" + "Substantive review content. ".repeat(20)
-      )
-    );
-    expect(verifyReviewFile(result.reviewFile).ok).toBe(true);
-  });
-});
-
-describe("executeReview - replacement task prompt", () => {
-  let tmpDir: string;
-
-  beforeAll(() => {
-    tmpDir = createTempDir("review-task-prompt-test");
-    createProjectStructure(tmpDir, {
-      "src/index.ts": "export const main = 1;",
-    });
-  });
-
-  afterAll(() => {
-    cleanupTempDir(tmpDir);
-  });
-
-  it("omits review methodology and language hints from task handoffs", async () => {
-    const result = await executeReview({
-      provider: "codex",
-      projectPath: tmpDir,
-      task: "Write a migration guide for these changes.",
-      sessionName: "task-prompt",
-      includeFiles: ["src/index.ts"],
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      dryRun: false,
-    });
-
-    if (result.dryRun || !result.handoff) throw new Error("expected handoff");
-    const prompt = fs.readFileSync(result.promptFile, "utf-8");
-
-    expect(prompt).toContain("Write a migration guide");
-    expect(prompt).toContain("Ground every claim");
-    // Review apparatus stays out of non-review deliverables.
-    expect(prompt).not.toContain("# Review Instructions");
-    expect(prompt).not.toContain("<reference-instructions>");
-    expect(prompt).not.toContain("<language-hints>");
-    // The review nucleus, not the retired verification block: task deliverables
-    // must not inherit the review-mode anti-fabrication phrasing.
-    expect(prompt).not.toContain("Report only issues you can verify");
-    expect(prompt).not.toContain("Follow the review methodology in <instructions>");
-    // Both handoff surfaces are task-framed: header and rescue command must
-    // not instruct Codex to produce a review.
-    expect(prompt).toContain("# Codex External Task Handoff");
-    expect(prompt).not.toContain("acting as an external reviewer");
-    expect(result.rescueCommand).toContain("task prompt");
-    expect(result.rescueCommand).toContain("deliverable markdown");
-    // The instruction phrases (not the path, which may contain "review")
-    // must not tell Codex to produce a review.
-    expect(result.rescueCommand).not.toContain("review prompt");
-    expect(result.rescueCommand).not.toContain("review markdown");
-  });
-
-  it("keeps methodology and language hints in review handoffs", async () => {
-    const result = await executeReview({
-      provider: "codex",
-      projectPath: tmpDir,
-      sessionName: "review-prompt",
-      includeFiles: ["src/index.ts"],
-      includeConversation: false,
-      includeDependencies: false,
-      includeDependents: false,
-      includeTests: false,
-      includeTypes: false,
-      dryRun: false,
-    });
-
-    if (result.dryRun || !result.handoff) throw new Error("expected handoff");
-    const prompt = fs.readFileSync(result.promptFile, "utf-8");
-
-    expect(prompt).toContain("# Review Instructions");
-    expect(prompt).toContain("<language-hints>");
-    expect(prompt).toContain("Report only issues you can verify");
-    expect(prompt).toContain("# Codex External Review Handoff");
-    expect(result.rescueCommand).toContain("review prompt");
-    expect(result.rescueCommand).toContain("full review markdown");
+    expect(seed()[".second-opinion/branch.diff"]).toContain("+export const main = 1;");
+    expect(prompt("gemini")).toContain("Read these first:\n- .second-opinion/branch.diff: the `<branch-diff>`");
+    expect(prompt("gemini")).not.toMatch(/^<branch-diff>$/m);
   });
 });
