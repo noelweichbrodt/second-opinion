@@ -182,7 +182,7 @@ const REVIEW_RULES = [
   "",
   "- What the change is for: the problem and why it matters, in two or three sentences.",
   "- How the parts involved work, at a high level, so a newcomer can follow the rest.",
-  "- The main changes, one bullet each: what is added, removed, or connected differently, and in which files. When the change alters how parts connect, add a small plain-ASCII diagram.",
+  "- The main changes, one bullet each: what is added, removed, or connected differently, and in which files. When the way the parts connect has been changed, add a small plain-ASCII diagram.",
   "- What the review found: the verdict, and how many findings at each severity.",
   "",
   "The outside engineer knows none of the project's own terms. Explain each one where it first appears, or describe the thing instead of naming it.",

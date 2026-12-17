@@ -234,12 +234,15 @@ cite. Write each finding so it can be read once, in place.
   take it on trust. Give the fact that makes it important instead. Cut
   intensifiers, hedges on claims you have checked, throat-clearing ("It is worth
   noting that"), and closing sentences that restate the paragraph.
-- **Use the passive when it reads more plainly.** A passive sentence puts the thing
-  under discussion first: "`limit` is parsed twice", "the promise is never
-  awaited". Do not invent an actor ("the code", "nothing", "the system") to avoid
-  one. "Nothing awaits the promise" says the same thing with more fuss. When the
-  actor matters, name it in the next sentence: "`sync.ts:30` calls `fetchAll`
-  without `await`."
+- **Prefer the passive voice. Use the active voice as seasoning.** A passive
+  sentence puts the thing under discussion first, and the writer has to name it:
+  "`limit` is parsed twice", "the way the parts connect has been changed". Do not
+  invent an actor ("the code", "nothing", "the system", "the change") to avoid
+  the passive. "Nothing awaits the promise" says the same thing as "the promise is
+  never awaited", with more fuss. In either voice, the subject is the concrete
+  thing: "the cancel button will fail when the list is empty", never "it fails".
+  Use the active voice when the actor is the point, and name the actor exactly:
+  "`sync.ts:30` calls `fetchAll` without `await`."
 - **Quote the code a cross-reference points at.** *Evidence Requirements* sets the
   minimum per severity. Beyond it, when a claim depends on code in another file or
   function (a caller, a helper, a type), quote that line so the author need not go
@@ -279,7 +282,7 @@ The same finding written for the reviewer, then for the author:
 > `return clampInt(raw, 1, 100)`.
 
 > **[NIT]** `parseLimit` at `api/list.ts:73` re-implements a helper the codebase
-> already has. `util/num.ts:18` defines the same clamp:
+> already has. The same clamp is defined at `util/num.ts:18`:
 > ```ts
 > const clampInt = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n))
 > ```
