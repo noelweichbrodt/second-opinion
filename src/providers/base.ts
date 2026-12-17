@@ -210,7 +210,7 @@ export function composeWriterPrompt({ methodology, verified, drafts }: WriterInp
     "",
     ...(drafts ? TASK_RULES : REVIEW_RULES),
     "",
-    "Before you answer, read your draft once as its reader would. Rewrite any sentence that takes a second read or breaks *Writing for the Author*.",
+    "Before you answer, read your draft once as its reader would. Rewrite any sentence that takes a second read or breaks *Writing for the Author*. Change only how it reads, never a claim, a fix, or quoted code.",
     "",
     "Produce the complete markdown as your final message. Use no tools: everything you need is below.",
     "",

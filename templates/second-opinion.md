@@ -232,8 +232,8 @@ cite. Write each finding so it can be read once, in place.
   colleague would say aloud: "use", not "utilize"; "is", not "serves as". A word
   that claims importance ("crucial", "robust", "significant") asks the reader to
   take it on trust. Give the fact that makes it important instead. Cut
-  intensifiers, hedges on claims you have checked, openers that announce what
-  comes next, and closing sentences that restate the paragraph.
+  intensifiers, hedges on claims you have checked, throat-clearing ("It is worth
+  noting that"), and closing sentences that restate the paragraph.
 - **Use the passive when it reads more plainly.** A passive sentence puts the thing
   under discussion first: "`limit` is parsed twice", "the promise is never
   awaited". Do not invent an actor ("the code", "nothing", "the system") to avoid
