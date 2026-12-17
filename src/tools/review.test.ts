@@ -6,14 +6,14 @@ import { SecondOpinionInputSchema, executeReview } from "./review.js";
 import type { Job } from "../run.js";
 import { createTempDir, cleanupTempDir, createProjectStructure } from "../test-utils.js";
 
-const mockConfigState = vi.hoisted(() => ({ maxContextTokens: 100000 }));
+const mockConfigState = vi.hoisted(() => ({ maxContextTokens: 100000, reviewsDir: "second-opinions" }));
 
 vi.mock("../config.js", () => ({
   loadConfig: () => ({
     codexModel: "gpt-6.3-astra",
     agyModel: "gemini-4-neon-xhigh",
     maxContextTokens: mockConfigState.maxContextTokens,
-    reviewsDir: "second-opinions",
+    reviewsDir: mockConfigState.reviewsDir,
   }),
   loadReviewInstructions: () => "# Review Instructions\nBe constructive.",
   getClaudeProjectsDir: () => "/mock/projects",
@@ -207,6 +207,17 @@ describe("executeReview - projectPath validation", () => {
         dryRun: true,
       })
     ).rejects.toThrow("projectPath must be absolute");
+  });
+
+  it("rejects the project itself as the reviews folder, even in a dry run", async () => {
+    mockConfigState.reviewsDir = ".";
+    try {
+      await expect(
+        executeReview({ provider: "gemini", projectPath: process.cwd(), includeConversation: false, dryRun: true })
+      ).rejects.toThrow("not the project itself");
+    } finally {
+      mockConfigState.reviewsDir = "second-opinions";
+    }
   });
 
   it("throws on path traversal in projectPath", async () => {

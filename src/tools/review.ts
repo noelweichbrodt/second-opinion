@@ -22,6 +22,7 @@ import {
   writeWorkFiles,
   writeEgressManifest,
   deriveSessionName,
+  validateReviewsDir,
   ReviewMetadata,
   EgressSummary,
 } from "../output/writer.js";
@@ -278,6 +279,9 @@ export async function executeReview(
 ): Promise<SecondOpinionResult> {
   validateProjectPath(input.projectPath);
   const config = loadConfig();
+  // Before bundling: the reviews folder is excluded from context, so a bad
+  // value must fail here, dry runs included.
+  validateReviewsDir(config.reviewsDir);
   const ruleFiles = RULE_FILES.filter((f) =>
     fs.existsSync(path.join(input.projectPath, f))
   );

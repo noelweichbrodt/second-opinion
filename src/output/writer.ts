@@ -50,7 +50,7 @@ function slugify(text: string): string {
 /**
  * Validate that reviewsDir is safe (relative, no traversal)
  */
-function validateReviewsDir(reviewsDir: string): void {
+export function validateReviewsDir(reviewsDir: string): void {
   // Must be relative
   if (path.isAbsolute(reviewsDir)) {
     throw new Error(`reviewsDir must be relative, got: ${reviewsDir}`);
@@ -65,6 +65,10 @@ function validateReviewsDir(reviewsDir: string): void {
   const normalized = path.normalize(reviewsDir);
   if (normalized.startsWith("..")) {
     throw new Error(`reviewsDir resolves outside project: ${reviewsDir}`);
+  }
+  // The project itself would exclude every file from review.
+  if (normalized === "." || normalized === "./") {
+    throw new Error(`reviewsDir must be a folder inside the project, not the project itself: ${reviewsDir}`);
   }
 }
 
