@@ -168,46 +168,30 @@ export function getDefaultBranch(projectPath: string): string | null {
 }
 
 /**
- * Get the unified diff between the current branch and a base branch.
- * If baseBranch is not provided, auto-detects via getDefaultBranch().
- * Returns null if on the default branch, not in a git repo, or no diff available.
+ * The change under review as one unified diff: everything since the branch
+ * left its base, uncommitted edits and untracked files included. On the base
+ * branch, only the uncommitted edits and untracked files. Null outside git or
+ * when nothing differs.
  */
-export function getBranchDiff(
-  projectPath: string,
-  baseBranch?: string
-): string | null {
-  if (!isGitRepo(projectPath)) {
-    return null;
-  }
-
-  const currentBranch = getCurrentBranch(projectPath);
-  if (!currentBranch) {
-    return null;
-  }
-
+export function getBranchDiff(projectPath: string, baseBranch?: string, excludeDir?: string): string | null {
+  // `git diff --no-index` exits 1 when the files differ.
+  const git = (args: string[], okStatus = 0) => {
+    const result = spawnSync("git", args, { cwd: projectPath, encoding: "utf-8",
+      stdio: ["pipe", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+    return result.error || (result.status ?? 2) > okStatus ? null : result.stdout;
+  };
   const base = baseBranch || getDefaultBranch(projectPath);
-  if (!base) {
-    return null;
-  }
-
-  // Don't diff against self
-  if (currentBranch === base) {
-    return null;
-  }
-
-  try {
-    // Three-dot diff: changes since branching from base
-    const result = spawnSync("git", ["diff", `${base}...HEAD`], {
-      cwd: projectPath,
-      encoding: "utf-8",
-      stdio: ["pipe", "pipe", "pipe"],
-      maxBuffer: 10 * 1024 * 1024, // 10MB buffer for large diffs
-    });
-    if (result.error || result.status !== 0) {
-      return null;
-    }
-    return result.stdout || null;
-  } catch {
-    return null;
-  }
+  const from = base && getCurrentBranch(projectPath) !== base
+      ? git(["merge-base", base, "HEAD"])?.trim() : "HEAD";
+  if (!from) return null;
+  // Fixed headers (`diff --git a/<path> b/<path>`, renames as delete + add)
+  // whatever the user's git config, so every section names its file.
+  const format = ["--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"];
+  const paths = ["--", ".", ...(excludeDir ? [`:(exclude)${path.relative(projectPath, excludeDir)}`] : [])];
+  const untracked = git(["ls-files", "--others", "--exclude-standard", "-z", ...paths])?.split("\0").filter(Boolean) ?? [];
+  return [
+    // --relative: paths from the project folder, even below the repo root.
+    git(["diff", ...format, "--relative", from, ...paths]),
+    ...untracked.map((file) => git(["diff", ...format, "--no-index", "--", "/dev/null", file], 1)),
+  ].join("") || null;
 }

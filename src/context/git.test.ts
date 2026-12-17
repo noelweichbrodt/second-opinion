@@ -350,6 +350,33 @@ describe("getDefaultBranch", () => {
   });
 });
 
+describe("getBranchDiff - project below the repo root", () => {
+  let tmpDir: string;
+
+  beforeAll(() => {
+    tmpDir = createTempDir("git-subdir-diff");
+    createProjectStructure(tmpDir, { "packages/app/src/x.ts": "export const x = 1;", "other/y.ts": "y" });
+    initGitRepo(tmpDir);
+    // Static git commands for test setup — no user input, safe
+    execSync("git checkout -b main", { cwd: tmpDir, stdio: "pipe" });
+    gitCommit(tmpDir, "Initial commit");
+    fs.writeFileSync(path.join(tmpDir, "packages/app/src/x.ts"), "export const x = 2;");
+    fs.writeFileSync(path.join(tmpDir, "other/y.ts"), "changed");
+  });
+
+  afterAll(() => {
+    cleanupTempDir(tmpDir);
+  });
+
+  it("names files from the project folder and leaves out the rest of the repo", () => {
+    const diff = getBranchDiff(path.join(tmpDir, "packages/app"))!;
+
+    expect(diff).toContain("diff --git a/src/x.ts b/src/x.ts");
+    expect(diff).not.toContain("packages/app");
+    expect(diff).not.toContain("other/y.ts");
+  });
+});
+
 describe("getBranchDiff", () => {
   let tmpDir: string;
   let projectDir: string;
@@ -397,13 +424,50 @@ describe("getBranchDiff", () => {
     expect(diff).toContain("-export const main = 1;");
   });
 
-  it("returns null when on the default branch", () => {
+  it("includes uncommitted edits on a feature branch", () => {
+    const utils = path.join(projectDir, "src/utils.ts");
+    fs.writeFileSync(utils, "export const util = 2;");
+    try {
+      const diff = getBranchDiff(projectDir);
+      expect(diff).toContain("+export const main = 2;");
+      expect(diff).toContain("+export const util = 2;");
+    } finally {
+      fs.writeFileSync(utils, "export const util = 1;");
+    }
+  });
+
+  it("returns only uncommitted edits on the default branch", () => {
     // Static git commands for test setup — no user input, safe
     execSync("git checkout main", { cwd: projectDir, stdio: "pipe" });
-    const diff = getBranchDiff(projectDir);
-    expect(diff).toBeNull();
-    // Switch back
-    execSync("git checkout feature-branch", { cwd: projectDir, stdio: "pipe" });
+    const utils = path.join(projectDir, "src/utils.ts");
+    try {
+      expect(getBranchDiff(projectDir)).toBeNull();
+      fs.writeFileSync(utils, "export const util = 3;");
+      const diff = getBranchDiff(projectDir);
+      expect(diff).toContain("+export const util = 3;");
+      expect(diff).not.toContain("export const main = 2;");
+    } finally {
+      fs.writeFileSync(utils, "export const util = 1;");
+      execSync("git checkout feature-branch", { cwd: projectDir, stdio: "pipe" });
+    }
+  });
+
+  it("includes untracked files as additions, skipping ignored ones", () => {
+    const added = path.join(projectDir, "src/new.ts");
+    const ignore = path.join(projectDir, ".git/info/exclude");
+    fs.writeFileSync(added, "export const fresh = 1;\n");
+    fs.writeFileSync(path.join(projectDir, "src/skip.log"), "noise\n");
+    fs.appendFileSync(ignore, "*.log\n");
+    try {
+      const diff = getBranchDiff(projectDir);
+      expect(diff).toContain("+++ b/src/new.ts");
+      expect(diff).toContain("+export const fresh = 1;");
+      expect(diff).toContain("+export const main = 2;");
+      expect(diff).not.toContain("noise");
+    } finally {
+      fs.rmSync(added);
+      fs.rmSync(path.join(projectDir, "src/skip.log"));
+    }
   });
 
   it("returns null for non-git directory", () => {
