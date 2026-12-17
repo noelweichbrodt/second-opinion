@@ -21,7 +21,6 @@ export interface SessionContext {
   filesRead: string[];
   filesWritten: string[];
   filesEdited: string[];
-  fileContents: Map<string, string>;
   conversation: SessionMessage[];
 }
 
@@ -44,75 +43,6 @@ interface SessionIndex {
  */
 function projectPathToDir(projectPath: string): string {
   return projectPath.replace(/\//g, "-");
-}
-
-/**
- * Check if a resolved path is within the allowed project directory
- * Both paths should already be resolved via realpathSync for accurate comparison
- */
-function isWithinProjectDir(filePath: string, projectDir: string): boolean {
-  // Resolve both paths to handle symlinks consistently (e.g., /var -> /private/var on macOS)
-  let resolvedFile: string;
-  let resolvedProject: string;
-  try {
-    resolvedFile = fs.realpathSync(filePath);
-    resolvedProject = fs.realpathSync(projectDir);
-  } catch {
-    // If we can't resolve either path, fall back to normalized comparison
-    resolvedFile = path.normalize(filePath);
-    resolvedProject = path.normalize(projectDir);
-  }
-  return resolvedFile.startsWith(resolvedProject + path.sep);
-}
-
-/**
- * Resolve persisted content from tool results
- * When tool output is too large, Claude Code saves it to a file and includes a marker
- */
-function resolvePersistedContent(
-  content: string,
-  projectDir: string
-): string {
-  // Check for the persisted-output marker
-  const persistedMatch = content.match(
-    /<persisted-output>[\s\S]*?Full output saved to:\s*([^\s<]+)/
-  );
-  if (!persistedMatch) {
-    return content;
-  }
-
-  const savedPath = persistedMatch[1];
-
-  // Try reading the full content from the saved file
-  // The path might be relative to the project dir or absolute
-  const candidates = [
-    savedPath,
-    path.join(projectDir, savedPath),
-    path.join(projectDir, "tool-results", path.basename(savedPath)),
-  ];
-
-  for (const candidate of candidates) {
-    try {
-      if (!fs.existsSync(candidate)) {
-        continue;
-      }
-
-      // Resolve symlinks to prevent escaping to sensitive locations
-      const realPath = fs.realpathSync(candidate);
-
-      // Verify the resolved path is still within the project directory
-      if (!isWithinProjectDir(realPath, projectDir)) {
-        continue;
-      }
-
-      return fs.readFileSync(realPath, "utf-8");
-    } catch {
-      // Continue to next candidate
-    }
-  }
-
-  // Couldn't find the persisted file, return original content
-  return content;
 }
 
 /**
@@ -238,28 +168,18 @@ export function parseSession(
     return null;
   }
 
-  // Get the project directory for resolving persisted content
-  const projectDir = path.dirname(sessionPath);
-
   const context: SessionContext = {
     sessionId,
     projectPath,
     filesRead: [],
     filesWritten: [],
     filesEdited: [],
-    fileContents: new Map(),
     conversation: [],
   };
 
   const fileReadSet = new Set<string>();
   const fileWrittenSet = new Set<string>();
   const fileEditedSet = new Set<string>();
-
-  // Track tool_use IDs to match with results
-  const pendingToolUses = new Map<
-    string,
-    { type: "read" | "write" | "edit"; filePath: string }
-  >();
 
   const lines = fs.readFileSync(sessionPath, "utf-8").split("\n");
 
@@ -312,74 +232,15 @@ export function parseSession(
           if (block.type === "tool_use") {
             const toolName = block.name;
             const input = block.input || {};
-            const toolId = block.id;
 
             if (toolName === "Read" && input.file_path) {
               fileReadSet.add(input.file_path);
-              pendingToolUses.set(toolId, {
-                type: "read",
-                filePath: input.file_path,
-              });
             } else if (toolName === "Write" && input.file_path) {
               fileWrittenSet.add(input.file_path);
-              if (input.content) {
-                context.fileContents.set(input.file_path, input.content);
-              }
             } else if (toolName === "Edit" && input.file_path) {
               fileEditedSet.add(input.file_path);
             }
           }
-
-          // Tool results - capture file contents from Read operations
-          if (block.type === "tool_result" && block.tool_use_id) {
-            const pending = pendingToolUses.get(block.tool_use_id);
-            if (pending && pending.type === "read" && block.content) {
-              // Resolve persisted content if the result was saved to a file
-              const resolvedContent = resolvePersistedContent(
-                block.content,
-                projectDir
-              );
-              // Store the content Claude saw
-              context.fileContents.set(pending.filePath, resolvedContent);
-              pendingToolUses.delete(block.tool_use_id);
-            }
-          }
-        }
-      }
-
-      // Also check for tool_result in the message content directly
-      if (entry.message?.content) {
-        const contents = Array.isArray(entry.message.content)
-          ? entry.message.content
-          : [];
-
-        for (const block of contents) {
-          if (block.type === "tool_result" && block.tool_use_id) {
-            const pending = pendingToolUses.get(block.tool_use_id);
-            if (pending && pending.type === "read" && block.content) {
-              // Resolve persisted content if the result was saved to a file
-              const resolvedContent = resolvePersistedContent(
-                block.content,
-                projectDir
-              );
-              context.fileContents.set(pending.filePath, resolvedContent);
-              pendingToolUses.delete(block.tool_use_id);
-            }
-          }
-        }
-      }
-
-      // Handle top-level tool_result entries (some Claude Code versions use this format)
-      if (entry.type === "tool_result" && entry.tool_use_id) {
-        const pending = pendingToolUses.get(entry.tool_use_id);
-        if (pending && pending.type === "read" && entry.content) {
-          const content =
-            typeof entry.content === "string"
-              ? entry.content
-              : JSON.stringify(entry.content);
-          const resolvedContent = resolvePersistedContent(content, projectDir);
-          context.fileContents.set(pending.filePath, resolvedContent);
-          pendingToolUses.delete(entry.tool_use_id);
         }
       }
     } catch {

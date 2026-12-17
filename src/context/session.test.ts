@@ -296,7 +296,6 @@ describe("parseSession", () => {
     const result = parseSession(projectPath, "parse-test");
 
     expect(result!.filesWritten).toContain("/project/new.ts");
-    expect(result!.fileContents.get("/project/new.ts")).toBe("export const x = 1;");
   });
 
   it("tracks file edit operations", () => {
@@ -458,9 +457,6 @@ describe("parseSession", () => {
 
     expect(result).not.toBeNull();
     expect(result!.filesRead).toContain("/project/config.ts");
-    expect(result!.fileContents.get("/project/config.ts")).toBe(
-      "export const config = { port: 3000 };"
-    );
   });
 });
 
@@ -472,7 +468,6 @@ describe("formatConversationContext", () => {
       filesRead: [],
       filesWritten: [],
       filesEdited: [],
-      fileContents: new Map(),
       conversation: [
         { role: "user" as const, content: "Help me", timestamp: "" },
         { role: "assistant" as const, content: "Sure!", timestamp: "" },
@@ -495,7 +490,6 @@ describe("formatConversationContext", () => {
       filesRead: [],
       filesWritten: [],
       filesEdited: [],
-      fileContents: new Map(),
       conversation: [],
     };
 
@@ -514,7 +508,6 @@ describe("formatConversationContext", () => {
       filesRead: [],
       filesWritten: [],
       filesEdited: [],
-      fileContents: new Map(),
       conversation: [
         { role: "assistant" as const, content: codeBlock, timestamp: "" },
       ],
@@ -534,7 +527,6 @@ describe("formatConversationContext", () => {
       filesRead: [],
       filesWritten: [],
       filesEdited: [],
-      fileContents: new Map(),
       conversation: [
         { role: "user" as const, content: longContent, timestamp: "" },
       ],
@@ -557,7 +549,6 @@ describe("formatConversationContext", () => {
       filesRead: [],
       filesWritten: [],
       filesEdited: [],
-      fileContents: new Map(),
       conversation: [
         { role: "assistant" as const, content, timestamp: "" },
       ],
@@ -589,7 +580,6 @@ describe("formatConversationContext", () => {
       filesRead: [],
       filesWritten: [],
       filesEdited: [],
-      fileContents: new Map(),
       conversation: [
         { role: "assistant" as const, content, timestamp: "" },
       ],
@@ -610,7 +600,6 @@ describe("formatConversationContext", () => {
       filesRead: [],
       filesWritten: [],
       filesEdited: [],
-      fileContents: new Map(),
       conversation: [
         { role: "user" as const, content: "Test", timestamp: "" },
       ],
@@ -620,225 +609,6 @@ describe("formatConversationContext", () => {
 
     expect(result).toContain("Code snippets in conversation may be outdated");
     expect(result).toContain("Files section for current code");
-  });
-});
-
-describe("parseSession - tool_result variations", () => {
-  let projectDir: string;
-  let projectPath: string;
-
-  beforeAll(() => {
-    projectPath = "/Users/test/toolresultproject";
-    projectDir = path.join(mockProjectsDir, "-Users-test-toolresultproject");
-    fs.mkdirSync(projectDir, { recursive: true });
-
-    createMockSessionIndex(projectDir, [
-      { sessionId: "tool-result-test" },
-    ], projectPath);
-  });
-
-  afterAll(() => {
-    cleanupTempDir(projectDir);
-  });
-
-  it("handles tool_result with object content (not string)", () => {
-    const toolUseId = "read-obj-1";
-    const lines = [
-      JSON.stringify({
-        type: "assistant",
-        message: {
-          content: [
-            { type: "tool_use", id: toolUseId, name: "Read", input: { file_path: "/project/file.ts" } },
-          ],
-        },
-        timestamp: new Date().toISOString(),
-      }),
-      // Top-level tool_result with object content
-      JSON.stringify({
-        type: "tool_result",
-        tool_use_id: toolUseId,
-        content: { data: "complex object content", lines: 100 },
-      }),
-    ];
-
-    fs.writeFileSync(path.join(projectDir, "tool-result-test.jsonl"), lines.join("\n"));
-    const result = parseSession(projectPath, "tool-result-test");
-
-    expect(result).not.toBeNull();
-    expect(result!.fileContents.get("/project/file.ts")).toContain("complex object content");
-  });
-
-  it("handles orphaned tool_result (no matching tool_use)", () => {
-    const lines = [
-      JSON.stringify({
-        type: "tool_result",
-        tool_use_id: "nonexistent-id",
-        content: "orphaned content",
-      }),
-    ];
-
-    fs.writeFileSync(path.join(projectDir, "tool-result-test.jsonl"), lines.join("\n"));
-    const result = parseSession(projectPath, "tool-result-test");
-
-    // Should not throw, orphan is ignored
-    expect(result).not.toBeNull();
-    expect(result!.fileContents.size).toBe(0);
-  });
-
-  it("handles tool_result for non-Read operations", () => {
-    const lines = [
-      JSON.stringify({
-        type: "assistant",
-        message: {
-          content: [
-            { type: "tool_use", id: "write-1", name: "Write", input: { file_path: "/project/new.ts", content: "code" } },
-          ],
-        },
-        timestamp: new Date().toISOString(),
-      }),
-      JSON.stringify({
-        type: "tool_result",
-        tool_use_id: "write-1",
-        content: "File written successfully",
-      }),
-    ];
-
-    fs.writeFileSync(path.join(projectDir, "tool-result-test.jsonl"), lines.join("\n"));
-    const result = parseSession(projectPath, "tool-result-test");
-
-    // Write result should not populate fileContents from tool_result
-    // (content comes from tool_use input, not result)
-    expect(result!.filesWritten).toContain("/project/new.ts");
-    expect(result!.fileContents.get("/project/new.ts")).toBe("code");
-  });
-
-  it("handles tool_result nested in user message content", () => {
-    const toolUseId = "read-nested-1";
-    const lines = [
-      JSON.stringify({
-        type: "assistant",
-        message: {
-          content: [
-            { type: "tool_use", id: toolUseId, name: "Read", input: { file_path: "/project/nested.ts" } },
-          ],
-        },
-        timestamp: new Date().toISOString(),
-      }),
-      // tool_result nested inside message.content array (user message format)
-      JSON.stringify({
-        type: "user",
-        message: {
-          content: [
-            { type: "tool_result", tool_use_id: toolUseId, content: "nested result content" },
-          ],
-        },
-        timestamp: new Date().toISOString(),
-      }),
-    ];
-
-    fs.writeFileSync(path.join(projectDir, "tool-result-test.jsonl"), lines.join("\n"));
-    const result = parseSession(projectPath, "tool-result-test");
-
-    expect(result!.fileContents.get("/project/nested.ts")).toBe("nested result content");
-  });
-
-  it("handles tool_result nested in assistant message content blocks", () => {
-    // This tests lines 304-316 where tool_result is inside assistant message content array
-    const toolUseId = "read-assistant-nested-1";
-    const lines = [
-      JSON.stringify({
-        type: "assistant",
-        message: {
-          content: [
-            { type: "tool_use", id: toolUseId, name: "Read", input: { file_path: "/project/assistant-nested.ts" } },
-            // Tool result in same assistant message (some Claude Code versions)
-            { type: "tool_result", tool_use_id: toolUseId, content: "assistant nested content" },
-          ],
-        },
-        timestamp: new Date().toISOString(),
-      }),
-    ];
-
-    fs.writeFileSync(path.join(projectDir, "tool-result-test.jsonl"), lines.join("\n"));
-    const result = parseSession(projectPath, "tool-result-test");
-
-    expect(result!.fileContents.get("/project/assistant-nested.ts")).toBe("assistant nested content");
-  });
-});
-
-describe("parseSession - resolvePersistedContent", () => {
-  let projectDir: string;
-  let projectPath: string;
-
-  beforeAll(() => {
-    projectPath = "/Users/test/persistedproject";
-    projectDir = path.join(mockProjectsDir, "-Users-test-persistedproject");
-    fs.mkdirSync(projectDir, { recursive: true });
-
-    createMockSessionIndex(projectDir, [
-      { sessionId: "persisted-test" },
-    ], projectPath);
-  });
-
-  afterAll(() => {
-    cleanupTempDir(projectDir);
-  });
-
-  it("resolves persisted content from saved file", () => {
-    // Create the persisted output file
-    const persistedFile = path.join(projectDir, "tool-results", "output-123.txt");
-    fs.mkdirSync(path.dirname(persistedFile), { recursive: true });
-    fs.writeFileSync(persistedFile, "Full file content from disk");
-
-    const toolUseId = "read-persisted-1";
-    const lines = [
-      JSON.stringify({
-        type: "assistant",
-        message: {
-          content: [
-            { type: "tool_use", id: toolUseId, name: "Read", input: { file_path: "/project/big.ts" } },
-          ],
-        },
-        timestamp: new Date().toISOString(),
-      }),
-      JSON.stringify({
-        type: "tool_result",
-        tool_use_id: toolUseId,
-        content: `<persisted-output>\nTruncated...\nFull output saved to: tool-results/output-123.txt\n</persisted-output>`,
-      }),
-    ];
-
-    fs.writeFileSync(path.join(projectDir, "persisted-test.jsonl"), lines.join("\n"));
-    const result = parseSession(projectPath, "persisted-test");
-
-    expect(result!.fileContents.get("/project/big.ts")).toBe("Full file content from disk");
-  });
-
-  it("falls back to original content when persisted file missing", () => {
-    const toolUseId = "read-missing-1";
-    const originalContent = `<persisted-output>\nTruncated content...\nFull output saved to: /nonexistent/path.txt\n</persisted-output>`;
-    const lines = [
-      JSON.stringify({
-        type: "assistant",
-        message: {
-          content: [
-            { type: "tool_use", id: toolUseId, name: "Read", input: { file_path: "/project/file.ts" } },
-          ],
-        },
-        timestamp: new Date().toISOString(),
-      }),
-      JSON.stringify({
-        type: "tool_result",
-        tool_use_id: toolUseId,
-        content: originalContent,
-      }),
-    ];
-
-    fs.writeFileSync(path.join(projectDir, "persisted-test.jsonl"), lines.join("\n"));
-    const result = parseSession(projectPath, "persisted-test");
-
-    // Should use original content (with persisted marker) as fallback
-    expect(result!.fileContents.get("/project/file.ts")).toContain("persisted-output");
   });
 });
 
@@ -1029,7 +799,6 @@ describe("formatConversationContext - code block truncation edge cases", () => {
       filesRead: [],
       filesWritten: [],
       filesEdited: [],
-      fileContents: new Map(),
       conversation: [
         { role: "assistant" as const, content, timestamp: "" },
       ],
@@ -1056,7 +825,6 @@ describe("formatConversationContext - code block truncation edge cases", () => {
       filesRead: [],
       filesWritten: [],
       filesEdited: [],
-      fileContents: new Map(),
       conversation: [
         { role: "assistant" as const, content, timestamp: "" },
       ],
@@ -1080,7 +848,6 @@ describe("formatConversationContext - code block truncation edge cases", () => {
       filesRead: [],
       filesWritten: [],
       filesEdited: [],
-      fileContents: new Map(),
       conversation: [
         { role: "assistant" as const, content, timestamp: "" },
       ],
@@ -1105,7 +872,6 @@ describe("formatConversationContext - code block truncation edge cases", () => {
       filesRead: [],
       filesWritten: [],
       filesEdited: [],
-      fileContents: new Map(),
       conversation: [
         { role: "assistant" as const, content, timestamp: "" },
       ],
@@ -1194,7 +960,6 @@ describe("distillConversationContext", () => {
       filesRead: [],
       filesWritten: [],
       filesEdited: [],
-      fileContents: new Map(),
       conversation: messages.map((m) => ({ ...m, timestamp: "" })),
     };
   }

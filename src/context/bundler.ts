@@ -346,13 +346,9 @@ interface ReadFileResult {
 /**
  * Read a file, redact any secrets, and create a FileEntry
  */
-function readFileEntry(
-  filePath: string,
-  category: FileEntry["category"],
-  existingContent?: string
-): ReadFileResult {
+function readFileEntry(filePath: string, category: FileEntry["category"]): ReadFileResult {
   try {
-    const rawContent = existingContent || fs.readFileSync(filePath, "utf-8");
+    const rawContent = fs.readFileSync(filePath, "utf-8");
 
     // Redact secrets before including in bundle
     const redactionResult = redactSecrets(rawContent);
@@ -810,10 +806,14 @@ export async function bundleContext(
     ];
 
     for (const filePath of allSessionFiles) {
-      if (seenPaths.has(filePath)) continue;
+      // A file deleted since Claude saw it is in the diff as a deletion.
+      if (seenPaths.has(filePath) || !fs.existsSync(filePath)) continue;
       if (omitIfSensitive(filePath, "session", bundle.omittedFiles)) continue;
-      const cachedContent = sessionContext.fileContents.get(filePath);
-      const result = readFileEntry(filePath, "session", cachedContent);
+      if (!allowExternalFiles && !isWithinProject(path.normalize(filePath), projectPath)) {
+        bundle.omittedFiles.push({ path: filePath, category: "session", tokenEstimate: 0, reason: "outside_project_requires_allowExternalFiles" });
+        continue;
+      }
+      const result = readFileEntry(filePath, "session");
       const candidate = toCandidateFile(result);
       if (candidate) {
         candidate.annotation = sessionAnnotations.get(filePath);

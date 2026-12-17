@@ -1358,3 +1358,62 @@ describe("allocateBudget - unit tests", () => {
     expect(totalIncluded).toBeLessThanOrEqual(70);
   });
 });
+
+describe("bundleContext - session files", () => {
+  const originalHome = process.env.HOME;
+  let home: string;
+  let project: string;
+  let outside: string;
+
+  beforeAll(() => {
+    home = createTempDir("session-home");
+    project = fs.realpathSync(createTempDir("session-project"));
+    outside = fs.realpathSync(createTempDir("session-outside"));
+    createProjectStructure(project, { "src/kept.ts": "export const kept = 1;" });
+    fs.writeFileSync(path.join(outside, "notes.md"), "private notes");
+    const sessions = path.join(home, ".claude", "projects", "fake");
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(path.join(sessions, "sessions-index.json"), JSON.stringify({
+      originalPath: project,
+      entries: [{ sessionId: "s1", modified: new Date().toISOString(), projectPath: project }],
+    }));
+    const read = (id: string, file: string) => [
+      { type: "assistant", message: { content: [{ type: "tool_use", id, name: "Read", input: { file_path: file } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "seen" }] } },
+    ];
+    const lines = [
+      { type: "user", message: { content: "tidy up" } },
+      ...read("t1", path.join(project, "src/kept.ts")),
+      ...read("t2", path.join(project, "src/gone.ts")),
+      ...read("t3", path.join(outside, "notes.md")),
+    ];
+    fs.writeFileSync(path.join(sessions, "s1.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n"));
+    process.env.HOME = home;
+  });
+
+  afterAll(() => {
+    process.env.HOME = originalHome;
+    for (const dir of [home, project, outside]) cleanupTempDir(dir);
+  });
+
+  const bundle = (allowExternalFiles: boolean) =>
+    bundleContext({ projectPath: project, includeDependencies: false, includeDependents: false, includeTests: false, includeTypes: false, allowExternalFiles });
+
+  it("drops a file deleted since Claude read it", async () => {
+    const paths = (await bundle(false)).files.map((f) => f.path);
+
+    expect(paths).toContain(path.join(project, "src/kept.ts"));
+    expect(paths.some((p) => p.endsWith("gone.ts"))).toBe(false);
+  });
+
+  it("blocks a file read outside the project unless allowExternalFiles is set", async () => {
+    const blocked = await bundle(false);
+    expect(blocked.files.some((f) => f.path.endsWith("notes.md"))).toBe(false);
+    expect(blocked.omittedFiles).toContainEqual(expect.objectContaining({
+      path: path.join(outside, "notes.md"),
+      reason: "outside_project_requires_allowExternalFiles",
+    }));
+
+    expect((await bundle(true)).files.some((f) => f.path.endsWith("notes.md"))).toBe(true);
+  });
+});
