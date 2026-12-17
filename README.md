@@ -149,7 +149,7 @@ Sensitive locations and file types are blocked even when explicitly requested, i
 - private keys and service-account credentials
 - `.env` variants, Terraform state/secrets, and shell history
 
-All paths are resolved before reading, so a symlink cannot bypass these protections. External files are blocked by default and require `allowExternalFiles: true`, including files Claude read outside the project during the session.
+A symlink is checked by both its own path and the file it points to, so it cannot reach a blocked file. A symlink inside the project that points to an ordinary file outside it is still sent as a project file. External files are blocked by default and require `allowExternalFiles: true`, including files Claude read outside the project during the session.
 
 ### Secret Redaction
 

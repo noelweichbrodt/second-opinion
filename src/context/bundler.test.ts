@@ -1572,3 +1572,40 @@ describe("bundleContext - branch changes", () => {
     expect(changed.sort()).toEqual(["src/added.ts", "src/edited.ts"]);
   });
 });
+
+describe("bundleContext - symlinks", () => {
+  let tmpDir: string;
+
+  beforeAll(() => {
+    tmpDir = createTempDir("bundler-symlinks");
+    const git = (...args: string[]) =>
+      spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: tmpDir });
+    git("init", "-q", "-b", "main");
+    createProjectStructure(tmpDir, { ".gitignore": ".env\n", "src/a.ts": "export const a = 1;\n" });
+    git("add", "-A");
+    git("commit", "-qm", "init");
+    fs.writeFileSync(path.join(tmpDir, ".env"), "DB_PASSWORD=hunter2\n");
+    fs.symlinkSync("../.env", path.join(tmpDir, "src/notes.txt"));
+  });
+
+  afterAll(() => {
+    cleanupTempDir(tmpDir);
+  });
+
+  it("blocks a changed symlink that points to a sensitive file", async () => {
+    const bundle = await bundleContext({
+      projectPath: tmpDir,
+      includeConversation: false,
+      includeDependencies: false,
+      includeDependents: false,
+      includeTests: false,
+      includeTypes: false,
+    });
+
+    expect(bundle.files.map((f) => f.content).join("\n")).not.toContain("hunter2");
+    expect(bundle.omittedFiles).toContainEqual(expect.objectContaining({
+      path: path.join(tmpDir, "src/notes.txt"),
+      reason: "sensitive_path",
+    }));
+  });
+});

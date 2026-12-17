@@ -401,7 +401,9 @@ function omitIfSensitive(
   category: FileEntry["category"],
   omittedFiles: OmittedFile[]
 ): boolean {
-  if (isSensitivePath(path.normalize(filePath))) {
+  // A symlink is judged by the file it points to as well as by its own name.
+  const target = fs.existsSync(filePath) ? fs.realpathSync(filePath) : filePath;
+  if (isSensitivePath(path.normalize(filePath)) || isSensitivePath(target)) {
     omittedFiles.push({ path: filePath, category, tokenEstimate: 0, reason: "sensitive_path" });
     return true;
   }
