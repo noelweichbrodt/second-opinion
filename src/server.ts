@@ -70,7 +70,7 @@ export function createServer(): Server {
   const server = new Server(
     {
       name: "second-opinion",
-      version: "0.7.0",
+      version: "1.0.0",
     },
     {
       capabilities: {

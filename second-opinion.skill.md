@@ -1,6 +1,6 @@
 ---
 name: second-opinion
-description: Get feedback from Gemini or Codex on your current work (0.7.0)
+description: Get feedback from Gemini or Codex on your current work (1.0.0)
 user-invocable: true
 ---
 
