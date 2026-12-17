@@ -121,7 +121,7 @@ Your session supplies the context:
 - **Rule files** — the project's `CLAUDE.md`, `AGENTS.md`, and `REVIEW.md`, which reviewers cite when a change breaks a rule
 - **Pull request** — PR metadata, comments, reviews, and changed files when `gh` is available
 
-Context is prioritized by category and fitted into the token budget, 450k estimated tokens (characters / 4) by default. That is roughly 70% of a 1M-token window as Gemini counts it: read through agy's file tool, with a line number on every line, 400 KB of TypeScript declarations came to about 163k tokens. The diff may take up to 15% of the budget. Explicitly included files come first, followed by session files, git changes, dependencies, dependents, tests, and types. The dry-run result and completed egress manifest show what was included, omitted, or blocked.
+Context is prioritized by category and fitted into the token budget, 450k estimated tokens (characters / 4) by default. That is roughly 70% of a 1M-token window as Gemini counts it: read through agy's file tool, with a line number on every line, 400 KB of TypeScript declarations came to about 163k tokens. By default agy compacts long before 1M (a full-size review compacted at 463k tokens), so review runs set `AGY_CLI_AUTO_COMPACT_OVERRIDE=75%`, the same 75% Codex gets. The diff may take up to 15% of the budget. Explicitly included files come first, followed by session files, git changes, dependencies, dependents, tests, and types. The dry-run result and completed egress manifest show what was included, omitted, or blocked.
 
 ## Security
 

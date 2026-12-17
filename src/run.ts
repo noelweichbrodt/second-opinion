@@ -81,6 +81,13 @@ export function agyArgs(model?: string): string[] {
   ];
 }
 
+/**
+ * agy compacts well short of Gemini's 1M window by default: a full-size
+ * review compacted at 463k tokens. Reviews may fill 75%, as Codex's
+ * model_auto_compact_token_limit allows.
+ */
+export const agyEnv = { AGY_CLI_AUTO_COMPACT_OVERRIDE: "75%" };
+
 interface AgyResult {
   status?: string;
   response?: string;
@@ -135,11 +142,11 @@ async function inScratch<T>(fn: (dir: string) => Promise<T>): Promise<T> {
 function run(
   cmd: string,
   args: string[],
-  opts: { cwd: string; input: string; log: string }
+  opts: { cwd: string; input: string; log: string; env?: Record<string, string> }
 ): Promise<{ code: number | null; stdout: string; error?: string }> {
   return new Promise((resolve) => {
     const log = fs.openSync(opts.log, "w");
-    const child = spawn(cmd, args, { cwd: opts.cwd, stdio: ["pipe", "pipe", log] });
+    const child = spawn(cmd, args, { cwd: opts.cwd, env: { ...process.env, ...opts.env }, stdio: ["pipe", "pipe", log] });
     fs.closeSync(log);
     children.add(child);
     let stdout = "";
@@ -195,7 +202,7 @@ const gemini = async (job: Job, prompt: string, step: string, seed: Record<strin
       fs.writeFileSync(file, text);
     }
     const log = path.join(job.workDir, `${step}.log`);
-    const r = await run("agy", agyArgs(job.agyModel), { cwd: workspace, input, log });
+    const r = await run("agy", agyArgs(job.agyModel), { cwd: workspace, input, log, env: agyEnv });
     const result = parseAgyResult(r.stdout);
     const text = result.response ?? "";
     // input_tokens counts each token once across agy's turns, and Gemini

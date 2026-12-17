@@ -48,6 +48,7 @@ const step = prompt.startsWith("# Final Write-up") ? "writer" : "gemini";
 fs.appendFileSync(dir + "/calls", step + "\\n");
 fs.writeFileSync(dir + "/agy." + step + ".argv.json", JSON.stringify(process.argv.slice(2)));
 fs.writeFileSync(dir + "/agy." + step + ".cwd", process.cwd());
+fs.writeFileSync(dir + "/agy." + step + ".compact", process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE ?? "");
 fs.writeFileSync(dir + "/agy." + step + ".prompt", prompt);
 const files = Object.fromEntries(fs.readdirSync(".", { recursive: true })
   .filter((f) => fs.statSync(f).isFile()).map((f) => [f, fs.readFileSync(f, "utf-8")]));
@@ -142,6 +143,7 @@ describe("runner", () => {
       expect(fs.existsSync(at("-o"))).toBe(false);
       expect(codex.join(" ")).not.toContain("effort");
       expect(JSON.parse(fake("agy.gemini.argv.json"))).toEqual(agyArgs());
+      expect(fake("agy.gemini.compact")).toBe("75%");
       const cwd = fake("agy.gemini.cwd");
       expect(cwd.startsWith(job.projectPath)).toBe(false);
       expect(fs.existsSync(cwd)).toBe(false);
