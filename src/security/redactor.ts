@@ -67,7 +67,9 @@ const SECRET_PATTERNS: SecretPattern[] = [
   // Basic auth in URLs
   {
     name: "basic_auth",
-    pattern: /https?:\/\/[^:]+:[^@]+@[^\s'"]+/gi,
+    // Userinfo holds no whitespace, quotes, or slashes, so a match cannot
+    // run from one URL across lines to a later `:` and `@`.
+    pattern: /https?:\/\/[^\s:@/'"]+:[^\s@/'"]+@[^\s'"]+/gi,
   },
   // Bearer tokens in strings
   {
@@ -120,10 +122,11 @@ export function redactSecrets(content: string): RedactionResult {
       typesFound.add(name);
     }
 
-    // Replace all matches with a redaction placeholder
+    // Keep a match's line breaks, so every later line keeps its number
+    // and reviewers' `file:line` anchors still point at the real file.
     redactedContent = redactedContent.replace(
       pattern,
-      `[REDACTED:${name}]`
+      (match) => `[REDACTED:${name}]` + "\n".repeat(match.split("\n").length - 1)
     );
   }
 

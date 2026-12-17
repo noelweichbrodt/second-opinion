@@ -145,6 +145,25 @@ MIIEpAIBAAKCAQEA0Z3VS...
     expect(result.content).not.toContain("admin:secret123");
   });
 
+  it("keeps line numbers when a secret spans lines", () => {
+    const key = ["-----BEGIN RSA PRIVATE KEY-----", "MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn", "-----END RSA PRIVATE KEY-----"].join("\n");
+    const text = `line 1\n${key}\nline 5`;
+
+    const result = redactSecrets(text);
+
+    expect(result.content).toContain("[REDACTED:");
+    expect(result.content.split("\n")).toHaveLength(5);
+    expect(result.content.split("\n")[4]).toBe("line 5");
+  });
+
+  it("leaves plain URLs alone when a later line has a colon and an at sign", () => {
+    const text = '"url": "git+https://github.com/o/r.git"\n},\n"dependencies": {\n"@scope/sdk": "^1.0.0"';
+
+    const result = redactSecrets(text);
+
+    expect(result.content).toBe(text);
+  });
+
   it("redacts hex-encoded secrets", () => {
     // Use 'hash' instead of 'secret' to avoid matching generic_secret first
     const input = 'const hash = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";';
