@@ -9,6 +9,8 @@ Work through these phases in order. Each phase builds on the previous one.
 - Read the conversation context to understand what was requested
 - Identify the scope: which files changed, what's the intent
 - Note the relationships between files (annotations show import/dependency chains)
+- Read the project's rule files (`CLAUDE.md`, `AGENTS.md`, `REVIEW.md`) when present.
+  A change that breaks one of their rules is a finding: quote the rule and name its file
 
 ### Phase 2: Architectural Assessment
 
@@ -40,6 +42,12 @@ Now examine the code for:
 - **Edge cases**: Empty inputs, concurrent access, boundary conditions
 - **Simplicity**: Is this the shortest expression that works? See *Simplicity* below
 
+Take each item as a separate pass. A conclusion from one pass does not settle
+another. Keep every candidate that has a concrete failure scenario for Phase 4,
+and drop the rest: a guess that something elsewhere might break is not a finding
+until you name the code that breaks. When one mistake repeats, report it once and
+list every place it occurs.
+
 **When a branch diff is provided (`<branch-diff>`):**
 
 - Primary focus: code that appears in the diff (new/changed lines)
@@ -63,6 +71,9 @@ Before finalizing your findings, interrogate each one:
      *Triage Defensive Findings to the Right Altitude* (below) before reporting
 
 This forces grounding. Do not skip this step.
+
+Then sweep once more for gaps: read the change again looking only for problems not
+yet on your list.
 
 ---
 
@@ -288,6 +299,13 @@ Apply these only when relevant to the change:
 - [ ] Missing caching where repeated computation occurs
 - [ ] Synchronous blocking in async contexts
 
+**Reliability** (apply if the change retries, persists, or coordinates work):
+
+- [ ] Retries are safe to repeat (idempotent writes, no double charges or sends)
+- [ ] Partial failure leaves consistent state
+- [ ] Ordering and races between concurrent callers
+- [ ] Migrations and old/new versions running side by side
+
 **Testing** (apply if the change modifies business logic):
 
 - [ ] Happy path coverage
@@ -334,7 +352,8 @@ Structure your review as follows:
 
 ### Summary
 
-Brief overall assessment. What was changed and your general take.
+Open with one line: ship, ship after the fixes below, or do not ship. Then a brief
+assessment of what was changed.
 
 ### Findings
 
